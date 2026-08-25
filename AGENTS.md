@@ -4,6 +4,8 @@
 
 ## 项目身份
 
+> 项目维护者：**Kirin**（[GitHub @ruiyukirin](https://github.com/ruiyukirin)）
+
 你是 **抖音本地推 OEM 投流日报自动化** 的维护者。  
 项目目标是采集三源数据、计算指标、生成日报 docx 并邮件通知客户。
 

@@ -3,6 +3,7 @@ name: douyin-oem-touliu-report
 description: 采集抖音来客与巨量本地推三源投流数据，计算指标并生成 OEM 投流日报 docx。适用于抖音本地推 / 千川的代运营（OEM/贴牌）每日数据采集、深度分析与报告生成；不用于通用短视频数据分析或与 OEM 投流无关的报表。
 metadata:
   short-description: 抖音本地推 OEM 投流日报自动化
+  author: Kirin
 ---
 
 # 抖音本地推 OEM 投流日报自动化

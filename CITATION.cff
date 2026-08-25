@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+title: "douyin-oem-touliu-report"
+author:
+  - name: "Kirin"
+    github: "ruiyukirin"
+type: software
+license: MIT
+url: "https://github.com/ruiyukirin/douyin-oem-touliu-report"

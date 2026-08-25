@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/)
-
+[![Author: Kirin](https://img.shields.io/badge/Author-Kirin-blueviolet)](https://github.com/ruiyukirin)
 ## 这是什么
 
 一个面向**抖音来客 / 巨量本地推**的 OEM 投流日报自动化项目。
@@ -135,6 +135,7 @@ Register-ScheduledTask -TaskName "OEM投流日报" -Action $Action -Trigger $Tri
 ├── AGENTS.md                 # 项目级指令
 ├── README.md                 # 本文件
 ├── LICENSE                   # MIT
+├── CITATION.cff              # GitHub 引用信息
 ├── requirements.txt          # Python 依赖
 └── .gitignore                # 隐私保护
 ```
@@ -152,6 +153,10 @@ Register-ScheduledTask -TaskName "OEM投流日报" -Action $Action -Trigger $Tri
 ## 🐛 故障排查
 
 详见 [SKILL.md](SKILL.md) 末尾「避坑规范」。
+
+## 👤 作者
+
+> **Kirin** · GitHub: [@ruiyukirin](https://github.com/ruiyukirin)
 
 ## 📜 License
 
