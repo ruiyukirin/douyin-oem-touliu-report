@@ -1,0 +1,31 @@
+# Sensitive credentials (MUST be copied from .example, NEVER commit real files)
+config/.env
+config/config.json
+
+# Runtime artifacts
+data/
+report/
+archive/
+runtime/
+out/
+*.xlsx
+*.docx
+history/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Browser profile (contains login session)
+browser_profile_*/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
