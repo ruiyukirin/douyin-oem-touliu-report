@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Author: Kirin
 """抖音本地推 OEM 投流日报 - 运行管线编排。
 
 职责：运行锁 -> 数据源归档 -> 调用 analyze.py -> 调用 build_report.py，
@@ -6,6 +7,7 @@
 """
 
 from __future__ import annotations
+__author__ = "Kirin"
 
 import argparse
 import json
@@ -60,6 +62,7 @@ def run(cmd):
 
 
 def main():
+    print("[Kirin] OEM 投流日报 v1.0")
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", required=True, help="报告主体日期 YYYY-MM-DD（前一日数据）")
     ap.add_argument("--data-dir", default=None)
