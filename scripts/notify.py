@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Author: Kirin
 # -*- coding: utf-8 -*-
 """OEM 投流日报 - 邮件通知模块。
 
@@ -12,6 +13,7 @@
 """
 
 from __future__ import annotations
+__author__ = "Kirin"
 
 import json
 import os
@@ -154,6 +156,7 @@ def _resolve_paths_from_config(date: str):
 
 
 def main() -> None:
+    print("[Kirin] OEM 投流日报 v1.0")
     if len(sys.argv) < 3:
         print("Usage: notify.py success|failure <date> [summary] < input")
         sys.exit(2)
