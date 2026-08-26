@@ -1,40 +1,67 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""抖音本地推 OEM 投流日报 - 三源采集脚本。
+"""抖音本地推 OEM 投流日报 - 浏览器数据采集脚本（2026-08-24 重写版）。
 
-通过 Playwright + Edge 持久化 profile 自动化采集：
-  1. 客资中心 → 导出 → 拦截 download → xlsx
-  2. 营销推广 → 本地推 → 数据→标准投放 → xlsx
-  3. 视频分析 → 下载表格 → xlsx
+流程（手动录制 + 验证 2026-08-24）：
+  客资中心：抖音来客首页 → 客资中心 → 日期 `day`（点同一天两次）→ 点空白关闭
+              → 导出按钮 → 立即导出 → 我已知晓 → 跳到导出记录页 → 等 30~60s
+              → 下载（顶部刚生成的任务行）
+  计划级：  抖音来客首页 → 营销推广 → 本地推 → 选「总部账户」块里的
+              「COMPANY_NAME」→ 确认前往
+              → 巨量本地推首页 → 「更多数据」链接进标准投放
+              → 日期 `day`（同一天两次，中间隔 5 秒，面板自动关闭）
+              → 下滑到「数据明细」区 → 投放明细 tab 默认激活
+              → 点 tab 旁的「下载小按钮」（不是页面顶部那个 download-btn-wrapper）
+  视频分析：巨量本地推 → 左侧「视频分析」（营销评估组下）→ 日期 `day`（同一天两次，
+              间隔 5 秒）→ 下滑到「详细数据」区 → 点右上角「下载表格」
 
-登录态复用：首次跑需要扫码/手机号+验证码登录抖音来客，
-之后用同一份 Edge profile 自动复用 cookie。
+核心修复：
+  - Playwright 启动时设 accept_downloads=True，下载会被路由到
+    C:\\Users\\yuqil\\AppData\\Local\\Temp\\playwright-artifacts-<sid>\\<uuid>，
+    文件没有扩展名，必须 page.expect_download() 接住后 download.save_as() 强制搬到
+    data/<source>_<date>.xlsx。
+  - 不用构建哈希 class（已多次构建变化），全部按文字定位。
+  - 校验用 openpyxl 普通模式（非 read_only），校验口径：「文件存在 + 表头下有非空行」。
+  - 90 分钟录制上限（旧版是 30 分钟，会自动超时）。
 
-所有 URL / 公司名 / 账户名通过 config.json 注入，无硬编码。
+用法：
+  python scripts\\collect.py --browser edge --collect --date 2026-08-24
+  python scripts\\collect.py --browser edge --record  --date 2026-08-24
 """
 from __future__ import annotations
+# Author: Kirin
+__author__ = "Kirin"
+
 
 import argparse
 import json
 import os
 import re
 import sys
+import shutil
 import time
-from datetime import datetime
+import traceback
+from datetime import datetime, timedelta
 
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+VENDOR_DIR = os.path.join(PROJECT_ROOT, "vendor")
+if VENDOR_DIR not in sys.path:
+    sys.path.insert(0, VENDOR_DIR)
+
+from playwright.sync_api import sync_playwright, Browser, BrowserContext, Page, Download
+
+DATA_DIR = os.path.join(PROJECT_ROOT, "data")
 RUNTIME_DIR = os.path.join(PROJECT_ROOT, "runtime")
 SHOT_DIR = os.path.join(RUNTIME_DIR, "collect_shots")
 DOM_DIR = os.path.join(RUNTIME_DIR, "collect_dom")
 ARCHIVE_DIR = os.path.join(PROJECT_ROOT, "archive")
 
-
 def _load_runtime_config():
-    """运行时从 config.json 加载 URL / 公司名等敏感字段。
-
-    缺失或格式错误时回退占位符（让脚本运行时报清晰的错）。
-    """
+    """运行时从 config.json 加载 URL / 公司名等敏感字段。"""
     cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config.json")
     try:
         with open(cfg_path, "r", encoding="utf-8") as f:
@@ -50,7 +77,6 @@ def _load_runtime_config():
             },
         }
 
-
 _RUNTIME_CFG = _load_runtime_config()
 COMPANY_NAME = _RUNTIME_CFG.get("company", "<YOUR_COMPANY_NAME>")
 URLS = _RUNTIME_CFG.get("urls", {})
@@ -63,283 +89,431 @@ LOCALADS_VIDEO_URL = URLS.get("video", "")
 # 飞书 / 巨量引擎一次性登录跳转
 OCEANENGINE_CHECK_LOGIN = "business.oceanengine.com/check_login"
 
-# 关弹窗关键字（按需扩展）
+# 关弹窗关键字（去重自旧版，按需扩展）
 DISMISS_TEXTS = (
     "我知道了", "知道了", "以后再说", "暂不参与", "暂不", "跳过",
     "不再提示", "稍后再说", "下次再说", "关闭",
+)
+CLOSE_SELECTORS = (
+    '[aria-label="关闭"]',
+    '[aria-label="Close"]',
+    ".life-core-modal-close",
+    ".by-dialog-close",
+    ".by-modal-close",
 )
 
 
 def log(msg: str) -> None:
     line = f"{datetime.now():%Y-%m-%d %H:%M:%S}  {msg}"
     print(line, flush=True)
-    os.makedirs(RUNTIME_DIR, exist_ok=True)
-    with open(os.path.join(RUNTIME_DIR, "run.log"), "a", encoding="utf-8") as f:
-        f.write(line + "\n")
+    try:
+        os.makedirs(RUNTIME_DIR, exist_ok=True)
+        with open(os.path.join(RUNTIME_DIR, "run.log"), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
 
 
-def parse_args():
-    ap = argparse.ArgumentParser(description="OEM 投流三源采集")
-    ap.add_argument("--browser", default="edge", choices=["edge", "chrome"])
-    ap.add_argument("--date", default=None, help="目标日期 YYYY-MM-DD")
-    ap.add_argument("--data-dir", default=None)
-    ap.add_argument("--collect", action="store_true", help="真正采集下载")
-    ap.add_argument("--login", action="store_true", help="只登录不采集")
-    ap.add_argument("--record", action="store_true", help="手动选录模式")
-    ap.add_argument("--snapshot", action="store_true", help="抓 DOM 快照（调试用）")
-    ap.add_argument("--headless", action="store_true")
-    ap.add_argument("--user-data-dir", default=None)
-    return ap.parse_args()
+def ensure_dirs() -> None:
+    for d in (DATA_DIR, RUNTIME_DIR, SHOT_DIR, DOM_DIR, ARCHIVE_DIR):
+        os.makedirs(d, exist_ok=True)
 
 
-def open_browser(args):
-    """启动 Playwright + 持久化 profile。"""
-    from playwright.sync_api import sync_playwright
-
-    if args.user_data_dir:
-        profile_dir = args.user_data_dir
-    else:
-        profile_dir = os.path.join(
-            RUNTIME_DIR, "browser_profile_edge" if args.browser == "edge" else "browser_profile_chrome"
-        )
-    os.makedirs(profile_dir, exist_ok=True)
-
-    pw = sync_playwright().start()
-    if args.browser == "edge":
-        browser = pw.chromium.launch_persistent_context(
-            user_data_dir=profile_dir,
-            channel="msedge",
-            headless=args.headless,
-            accept_downloads=True,
-        )
-    else:
-        browser = pw.chromium.launch_persistent_context(
-            user_data_dir=profile_dir,
-            headless=args.headless,
-            accept_downloads=True,
-        )
-    page = browser.pages[0] if browser.pages else browser.new_page()
-    return pw, browser, page
+def profile_dir(browser: str) -> str:
+    return os.path.join(RUNTIME_DIR, f"browser_profile_{browser}")
 
 
-def wait_for_login(page, timeout: int = 300) -> bool:
-    """等待用户完成手机号 + 验证码登录。"""
-    log(f"等待登录（最多 {timeout} 秒）...")
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        # 检测登录成功的标志：URL 跳转或出现用户名/账户选择
-        url = page.url or ""
-        if "operation-assistant" in url or "leads_life" in url or "leads_life_assistant" in url:
-            log(f"登录成功：{url}")
+def is_logged_in(page) -> bool:
+    url = (page.url or "").lower()
+    if any(k in url for k in ("sso.douyin.com", "/login", "passport", "auth", "login.douyin")):
+        return False
+    if "leads_life" in url or "operation-assistant" in url:
+        return True
+    try:
+        if page.get_by_text("客资中心").count() > 0:
             return True
-        try:
-            if page.get_by_text("总部账户", exact=False).count() > 0:
-                log("检测到账户选择弹窗，登录完成。")
-                return True
-        except Exception:
-            pass
-        time.sleep(2)
-    log("登录超时。")
+    except Exception:
+        pass
     return False
 
 
-def dismiss_popups(page):
-    """点掉常见弹窗。"""
-    for txt in DISMISS_TEXTS:
+def dump_page(page, name: str) -> None:
+    safe = name.replace("/", "_").replace(chr(34), "_")
+    url = page.url
+    page.screenshot(path=os.path.join(SHOT_DIR, f"{safe}.png"), full_page=False)
+    try:
+        body_text = page.locator("body").inner_text(timeout=5000)
+    except Exception:
+        body_text = ""
+    with open(os.path.join(DOM_DIR, f"{safe}.txt"), "w", encoding="utf-8") as f:
+        f.write(f"URL: {url}\n\n{body_text}")
+    try:
+        html = page.content()
+    except Exception:
+        html = ""
+    with open(os.path.join(DOM_DIR, f"{safe}.html"), "w", encoding="utf-8") as f:
+        f.write(html)
+
+
+def screenshot_pages(context, name: str) -> None:
+    pages = context.pages
+    for i, p in enumerate(pages):
+        tag = name if len(pages) == 1 else f"{name}_tab{i}"
+        safe = tag.replace("/", "_").replace(chr(34), "_")
         try:
-            btn = page.get_by_text(txt, exact=False).first
-            if btn.is_visible(timeout=500):
-                btn.click()
-                page.wait_for_timeout(200)
+            p.screenshot(path=os.path.join(SHOT_DIR, f"{safe}.png"), full_page=False)
         except Exception:
             continue
 
 
-def collect_leads(page, date: str, data_dir: str) -> str | None:
-    """采集客资中心：登录页 → 客资中心 → 设日期 → 导出 → 拦截 download。"""
-    log(f"[客资中心] 开始 date={date}")
+def _page_stamp(page):
+    try:
+        url = page.url or ""
+    except Exception:
+        url = ""
+    try:
+        text = page.locator("body").inner_text(timeout=3000) or ""
+    except Exception:
+        text = ""
+    return url, text
+
+
+def dump_all_pages(context, name: str) -> None:
+    pages = context.pages
+    if not pages:
+        log(f"没有可抓取的页面：{name}")
+        return
+    for i, p in enumerate(pages):
+        tag = name if len(pages) == 1 else f"{name}_tab{i}"
+        dump_page(p, tag)
+
+
+def click_menu_item(page, data_path: str, submenu_title: str | None = None) -> bool:
+    """点左侧菜单项。若所属子菜单收起，先点标题展开，再点带 data-path 的项。"""
+    item = page.locator(f'span[data-path="{data_path}"]').first
+    try:
+        item.wait_for(state="attached", timeout=15000)
+    except Exception:
+        log(f"未找到菜单项 data-path={data_path}")
+        return False
+    try:
+        if not item.is_visible() and submenu_title:
+            header = page.locator(".life-core-submenu-header", has_text=submenu_title).first
+            header.click()
+            page.wait_for_timeout(700)
+        item.click()
+        page.wait_for_timeout(2500)
+        return True
+    except Exception as e:
+        log(f"点击菜单项失败 {data_path}：{e}")
+        return False
+
+
+def dismiss_popups(page, limit: int = 6) -> int:
+    """点掉常见提示弹窗/浮层，避免遮挡下一步。"""
+    closed = 0
+    for _ in range(limit):
+        hit = False
+        for text in DISMISS_TEXTS:
+            try:
+                btn = page.get_by_text(text, exact=True).first
+                if btn.count() and btn.is_visible():
+                    btn.click(timeout=3000)
+                    page.wait_for_timeout(600)
+                    closed += 1
+                    hit = True
+                    break
+            except Exception:
+                continue
+        if not hit:
+            for sel in CLOSE_SELECTORS:
+                try:
+                    el = page.locator(sel).first
+                    if el.count() and el.is_visible():
+                        el.click(timeout=3000)
+                        page.wait_for_timeout(600)
+                        closed += 1
+                        hit = True
+                        break
+                except Exception:
+                    continue
+        if not hit:
+            break
+    if closed:
+        log(f"已关闭 {closed} 个提示弹窗。")
+    return closed
+
+
+def wait_for_login(page) -> bool:
     page.goto(OPERATION_URL, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(4000)
+    dismiss_popups(page)
+    dump_page(page, "00_open")
+    if is_logged_in(page):
+        log("检测到已有登录态，跳过登录步骤。")
+        return True
+    log("")
+    log("==============================================================")
+    log("还没登录。请在弹出的 Edge 窗口里完成登录：")
+    log("  1. 输入手机号，点获取验证码；")
+    log("  2. 输入收到的验证码并登录。")
+    log("登录成功后，回到这个命令行窗口，直接按回车继续。")
+    log("==============================================================")
+    input(">>> 登录完成后按回车继续：")
     page.wait_for_timeout(3000)
     dismiss_popups(page)
+    dump_page(page, "01_after_login")
+    if is_logged_in(page):
+        log("登录成功，登录态已保存到本地档案。")
+        return True
+    log("仍检测到未登录。请确认登录成功后重试。")
+    return False
 
-    # 进客资中心
-    if not click_menu_item(page, "life.douyin.com", "客资中心"):
-        log("[客资中心] 未找到入口")
+# ===========================================================================
+# 下载捕获：Playwright accept_downloads=True 把下载路由到
+# playwright-artifacts-<sid>/<uuid>，文件名无扩展名，必须接管并 save_as。
+# ===========================================================================
+def _capture_download(context: BrowserContext, save_path: str, expect_seconds: int = 60) -> bool:
+    """在所有 tab 上等 download 事件，命中后 save_as(save_path) 并返回 True。"""
+    deadline = time.monotonic() + expect_seconds
+    while time.monotonic() < deadline:
+        for p in ctx_pages(context):
+            try:
+                with p.expect_download(timeout=2000) as dl_info:
+                    pass
+                download = dl_info.value
+                download.save_as(save_path)
+                log(f"下载已保存：{save_path}  (源文件名 {download.suggested_filename})")
+                return True
+            except Exception:
+                continue
+        time.sleep(0.5)
+    return False
+
+
+def ctx_pages(context: BrowserContext):
+    return list(context.pages)
+
+
+# ===========================================================================
+# 客资中心
+# ===========================================================================
+
+def _day_str(date: str) -> str:
+    """从 YYYY-MM-DD 取出 day（不带前导零的两位字符串）。"""
+    return date[8:10] if len(date) >= 10 else date
+
+
+def _leads_open(context: BrowserContext) -> Page | None:
+    """导航到客资中心列表页。"""
+    p = context.pages[0] if context.pages else None
+    if p is None:
         return None
-
-    # 设日期：点全部预设扩范围 → 双击 8/23（间隔 5 秒）→ 点空白关面板
-    if not _leads_set_date(page, date):
-        log("[客资中心] 日期设置失败")
+    p.goto(OPERATION_URL, wait_until="domcontentloaded", timeout=60000)
+    p.wait_for_timeout(3000)
+    dismiss_popups(p)
+    if not click_menu_item(p, "/liteapp/leads_life/sales/list", "线索经营"):
+        log("客资中心菜单点击失败。")
         return None
-
-    # 导出 → 立即导出 → 风险提示 → 我已知晓
-    if not _leads_export(page):
-        log("[客资中心] 导出流程失败")
-        return None
-
-    # 等导出任务生成（带「生成成功」状态过滤）
-    target = _leads_wait_for_export(page, timeout=180)
-    if not target:
-        log("[客资中心] 等导出任务超时")
-        return None
-
-    # 点最新任务的下载
-    out_path = _leads_download(page, target, data_dir, date)
-    log(f"[客资中心] 完成 -> {out_path}")
-    return out_path
+    p.wait_for_timeout(2500)
+    dismiss_popups(p)
+    return p
 
 
-def click_menu_item(page, url_contains: str, text: str) -> bool:
-    """点左侧菜单项。"""
+def _leads_set_date(page: Page, day: str, date: str) -> bool:
+    """点日期范围 → 点适配预设→点 `day` 两次 → 点空白关闭。
+    leads picker 里的日期单元 class 是 leads-date-date.leads-date-state-in（in=可点，disabled=不可点）。
+    如果 day 超过默认 30 天窗口，先点「全部」预设。"""
+    # 点开日期范围面板（React 页面用 JS dispatch 才会响应）
+    clicked = page.evaluate("""() => {
+        const btn = document.querySelector('.leads-date-time-range-picker-input button.leads-date-time-range-picker-item');
+        if (btn) {
+            btn.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));
+            btn.dispatchEvent(new MouseEvent('mouseup', {bubbles: true}));
+            btn.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+            return true;
+        }
+        return false;
+    }""")
+    if not clicked:
+        page.locator(".leads-date-time-range-picker-input button.leads-date-time-range-picker-item").first.click()
+    page.wait_for_timeout(2500)
+    # 如果目标日期在默认 30 天以外，先点「全部」预设来拓展范围
+    target_year = int(date[:4])
+    target_month = int(date[5:7])
+    today_year = 2026
+    today_month = 8  # 默认今天是 2026-08-24
+    days_ago = (today_year * 12 + today_month) - (target_year * 12 + target_month)
+    if days_ago >= 1:  # 超过 30 天一般就是 90 天以外，点「全部」预设
+        try:
+            page.evaluate("""() => {
+                const popovers = document.querySelectorAll('.leads-popover');
+                for (const p of popovers) {
+                    const btn = Array.from(p.querySelectorAll('*')).find(el => el.innerText && el.innerText.trim() === '最近 90 天');
+                    if (btn) {
+                        btn.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                        return true;
+                    }
+                }
+                return false;
+            }""")
+            page.wait_for_timeout(1500)
+        except Exception as e:
+            log(f"点「全部」预设失败：{e}")
+    # 等面板渲染完成。用 page.locator 等待 day cell 出现。
     try:
-        item = page.locator(f"text={text}").first
-        item.click(timeout=5000)
-        page.wait_for_timeout(2000)
-        return url_contains in page.url
-    except Exception as e:
-        log(f"[菜单] 点击 {text} 失败：{e}")
-        return False
-
-
-def _leads_set_date(page, date: str) -> bool:
-    """设置客资中心日期：双击同一天（间隔 5 秒）。"""
-    day = date[8:10]
-    try:
-        # 点日期输入框打开面板
-        date_input = page.locator("input[placeholder*='日期']").first
-        date_input.click(timeout=5000)
-        page.wait_for_timeout(1000)
-    except Exception as e:
-        log(f"[客资日期] 打开面板失败：{e}")
-        return False
-
-    # 双击目标日
-    try:
-        # 优先用 role=button + text 匹配（避开 datepicker 嵌套结构）
-        btns = page.get_by_role("button").filter(has_text=re.compile(rf"^{day}$"))
-        for i in range(2):
-            btns.first.click(timeout=5000)
-            page.wait_for_timeout(5000)
-    except Exception as e:
-        log(f"[客资日期] 双击 {day} 失败：{e}")
-        return False
-
-    # 点空白处关闭面板
-    try:
-        page.keyboard.press("Escape")
-        page.wait_for_timeout(500)
+        page.wait_for_selector(f".leads-date-item.leads-date-state-in", timeout=8000)
     except Exception:
-        pass
+        log("等待日历单元超时。")
+        return False
+    # 点 day 两次：第一次选 state-in（可点），第二次 React 重渲染后状态变 selected，需切换选择器。
+    selectors = [
+        '.leads-date-item.leads-date-state-in:has-text("' + day + '")',
+        '.leads-date-item.leads-date-selected:has-text("' + day + '")',
+        '.leads-date-item:has-text("' + day + '")',
+    ]
+    for i in range(2):
+        sel = selectors[min(i, len(selectors) - 1)]
+        try:
+            cell = page.locator(sel).first
+            if cell.count() == 0:
+                log(f"找不到 day={day} 的可点单元（可能超出默认范围）。")
+                return False
+            cell.click(timeout=5000)
+        except Exception as e:
+            log(f"点 day={day} 失败：{e}")
+            return False
+        page.wait_for_timeout(500)
+    # 点空白关闭面板（没有「确定」按钮）
+    page.locator("body").click(position={"x": 5, "y": 5})
+    page.wait_for_timeout(1500)
     return True
 
 
-def _leads_export(page) -> bool:
-    """触发导出流程：导出 → 立即导出 → 风险提示 → 我已知晓。"""
+def _leads_submit_export(page: Page) -> bool:
+    """点「导出」下拉里的「立即导出」→ 风险提示 → 我已知晓。
+    不等待导出任务完成；返回 True 表示提交已发出。
+    采用 Playwright 原生点击 + force 处理 popover 遮盖。"""
+    # 0. 仪表面可能被 picker popover 遮住，先点凶外关闭
+    page.mouse.click(10, 10)
+    page.wait_for_timeout(500)
+    # 1. 点「导出」按钮打开下拉
     try:
-        # 鼠标放「导出」上，hover 后点「立即导出」
-        export_btn = page.get_by_text("导出", exact=False).first
-        export_btn.hover()
-        page.wait_for_timeout(500)
-        page.get_by_text("立即导出", exact=False).first.click(timeout=5000)
-        page.wait_for_timeout(1000)
-        # 风险提示 → 我已知晓
-        page.get_by_text("我已知晓", exact=False).first.click(timeout=5000)
-        page.wait_for_timeout(1000)
-        return True
+        # 优先找 leads-btn 类（实际导出按钮）
+        export_btn = page.locator("button.leads-btn:has-text('导出')").first
+        if export_btn.count() == 0:
+            # 兑底：任何包含「导出」文本的可点元素
+            export_btn = page.get_by_text("导出", exact=True).first
+        export_btn.click(force=True, timeout=5000)
     except Exception as e:
-        log(f"[客资导出] 失败：{e}")
+        log(f"点「导出」失败：{e}")
         return False
+    page.wait_for_timeout(1500)
+    # 2. 下拉里点「立即导出」 -- 用 force 突破 popover 遮盖
+    try:
+        imm = page.get_by_text("立即导出", exact=True).first
+        imm.click(force=True, timeout=5000)
+    except Exception as e:
+        log(f"点「立即导出」失败：{e}")
+        return False
+    page.wait_for_timeout(2500)
+    # 3. 点「我已知晓」
+    try:
+        ack = page.get_by_text("我已知晓", exact=True).first
+        ack.click(force=True, timeout=5000)
+    except Exception as e:
+        # 可能不同文案，尝试「已知晓」/「确定」
+        clicked = False
+        for txt in ("已知晓", "确定", "我知道了"):
+            try:
+                page.get_by_text(txt, exact=True).first.click(force=True, timeout=2000)
+                clicked = True
+                break
+            except Exception:
+                continue
+        if not clicked:
+            log(f"点「我已知晓」失败：{e}")
+            return False
+    page.wait_for_timeout(2000)
+    log("客资导出已提交。")
+    return True
 
 
-def _leads_wait_for_export(page, timeout: int = 180) -> str | None:
-    """等导出任务生成，最多 timeout 秒。"""
+def _leads_wait_and_download(context: BrowserContext, dest: str, date: str, timeout: int = 180) -> bool:
+    """在导出记录页等顶部最新一行生成 → 点「下载」→ 接管 download。
+    导出记录行显示的是「提交时间」（今天 8/24），不是「数据日期」。
+    所以只能找最新一行点下载。"""
+    p = _leads_open_export_records(context)
+    if p is None:
+        return False
+    log("等徾导出任务生成（最多 180s）...")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            # 跳转到导出记录页
-            page.goto(LEADS_EXPORT_URL, wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_timeout(3000)
-            # 找最新带「生成成功」状态的任务
-            row = page.get_by_text("生成成功").first
-            if row.is_visible(timeout=2000):
-                # 取所在行第一个下载按钮
-                # 注意 scope 到 .byted-table-body 避免抓到顶部菜单
-                body = page.locator(".byted-table-body").first
-                link = body.get_by_role("link", name=re.compile(r"下载")).first
-                href = link.get_attribute("href")
-                if href:
-                    return href
+            # 顶部首个「下载」（最新一行）。scope 到 .byted-table-body 避免顶部菜单中的「下载手机端」干扰
+            first_dl = p.locator(".byted-table-body").get_by_text("下载", exact=False).first
+            if first_dl.count() and first_dl.is_visible():
+                # 检查它是否在含「生成成功」或已完成状态的行里
+                row_text = first_dl.evaluate("""el => {
+                    // 表使用 byted-table，行是 .byted-table-row div
+                    let r = el.closest('.byted-table-row') || el.closest('tr') || el.closest('[class*="row"]') || el.parentElement;
+                    return r ? r.textContent : '';
+                }""")
+                if row_text and ("生成成功" in row_text or "已完成" in row_text or len(row_text) < 200):
+                    with p.expect_download(timeout=10000) as info:
+                        first_dl.click()
+                    info.value.save_as(dest)
+                    log(f"客资下载落盘：{dest}")
+                    return True
         except Exception:
             pass
-        time.sleep(5)
-    return None
+        p.wait_for_timeout(3000)
+    log("导出任务生成超时。")
+    return False
 
 
-def _leads_download(page, target_url: str, data_dir: str, date: str) -> str:
-    """点下载按钮，拦截 download 落盘。"""
-    os.makedirs(data_dir, exist_ok=True)
-    target_file = os.path.join(data_dir, f"客资中心_{date}.xlsx")
-    # 直接请求 download URL
-    page.goto(target_url, wait_until="domcontentloaded", timeout=60000)
-    page.wait_for_timeout(3000)
-    # 若浏览器自动触发下载，拦截；否则从 DOM 找文件路径
-    try:
-        with page.expect_download(timeout=30000) as dl_info:
-            page.get_by_text("下载").first.click()
-        dl = dl_info.value
-        dl.save_as(target_file)
-    except Exception as e:
-        log(f"[客资下载] expect_download 失败：{e}")
-        # 退而求其次：直接复制 cookies 用 requests 拉
-        import requests
-        cookies = {c["name"]: c["value"] for c in page.context.cookies()}
-        resp = requests.get(target_url, cookies=cookies, timeout=60)
-        with open(target_file, "wb") as f:
-            f.write(resp.content)
-    return target_file
+def _leads_open_export_records(context: BrowserContext) -> Page | None:
+    p = context.pages[0] if context.pages else None
+    if p is None:
+        return None
+    p.goto(LEADS_EXPORT_URL, wait_until="domcontentloaded", timeout=60000)
+    p.wait_for_timeout(3000)
+    dismiss_popups(p)
+    return p
 
 
-def _enter_localads(context, page) -> "Page | None":
-    """从抖音来客进本地推：营销推广 → 本地推 → 选账户 → 确认前往。"""
+# ===========================================================================
+# 计划级投放明细
+# ===========================================================================
+def _enter_localads(context: BrowserContext, page: Page) -> Page | None:
+    """抖音来客首页 → 营销推广 → 本地推 → 选「总部账户」→ 确认前往 → 巨量本地推首页。"""
     page.goto(OPERATION_URL, wait_until="domcontentloaded", timeout=60000)
-    page.wait_for_timeout(2000)
+    page.wait_for_timeout(3000)
     dismiss_popups(page)
-
-    if not click_menu_item(page, "life.douyin.com", "营销推广"):
-        log("[本地推] 未找到「营销推广」入口")
+    if not click_menu_item(page, "https://localads.chengzijianzhan.cn/", "营销推广"):
+        log("「营销推广 → 本地推」菜单点击失败。")
         return None
-    page.wait_for_timeout(2000)
-    # 点「本地推」
-    if not click_menu_item(page, "localads", "本地推"):
-        log("[本地推] 未找到「本地推」选项")
-        return None
-
-    # 等账户选择弹窗
+    dismiss_popups(page)
+    page.wait_for_timeout(2500)
     if not _select_account_and_confirm(page):
-        log("[本地推] 账户选择失败")
+        log("本地推账户选择 / 确认前往失败。")
         return None
-
-    # 等新 page 跳转到 localads
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        for p in context.pages:
-            if "localads" in (p.url or "").lower():
-                return p
-        page.wait_for_timeout(800)
-    log("[本地推] 30 秒内未跳转到 localads")
-    return None
+    lp = _localads_page(context) or page
+    dismiss_popups(lp)
+    lp.wait_for_timeout(3500)
+    return lp
 
 
-def _select_account_and_confirm(page) -> bool:
-    """本地推弹窗里点「总部账户」下指定公司名 → 点「确认前往」。"""
+def _select_account_and_confirm(page: Page) -> bool:
+    """本地推弹窗里点「总部账户」下「COMPANY_NAME」→ 点「确认前往」。
+    按文字定位，扫描所有 tab，容忍弹窗晚到。"""
     ctx = page.context
     popup = None
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         for p in ctx.pages:
             try:
-                if (p.get_by_text("总部账户", exact=False).count()
-                        and p.get_by_text("确认前往", exact=False).count()):
+                if p.get_by_text("总部账户", exact=False).count() and p.get_by_text("确认前往", exact=False).count():
                     popup = p
                     break
             except Exception:
@@ -353,7 +527,7 @@ def _select_account_and_confirm(page) -> bool:
     log("已定位账户选择弹窗。")
     picked = False
     try:
-        cands = popup.get_by_role("button").filter(has_text=COMPANY_NAME)
+        cands = popup.get_by_role("button").filter(has_text="COMPANY_NAME")
         n = cands.count()
         log(f"账户按钮候选数：{n}")
         if n >= 2:
@@ -366,160 +540,480 @@ def _select_account_and_confirm(page) -> bool:
         log(f"点击账户按钮失败：{e}")
     if not picked:
         return False
-    # 点「确认前往」
-    try:
-        popup.get_by_role("button").filter(has_text="确认前往").first.click(timeout=10000)
-        popup.wait_for_timeout(2000)
-        return True
-    except Exception as e:
-        log(f"点确认前往失败：{e}")
+    popup.wait_for_timeout(800)
+    confirm = popup.locator("button:has-text('确认前往')").first
+    enabled = False
+    cd = time.monotonic() + 12
+    while time.monotonic() < cd:
+        try:
+            if confirm.count() and confirm.is_visible() and confirm.is_enabled():
+                enabled = True
+                break
+        except Exception:
+            pass
+        popup.wait_for_timeout(500)
+    if not enabled:
         return False
+    try:
+        confirm.click(timeout=5000)
+        log("已点击「确认前往」。")
+    except Exception as e:
+        log(f"点击「确认前往」失败：{e}")
+        return False
+    nav_deadline = time.monotonic() + 20
+    while time.monotonic() < nav_deadline:
+        try:
+            url = (popup.url or "").lower()
+            if "localads" in url:
+                break
+            if popup.get_by_text("确认前往", exact=False).count() == 0:
+                break
+        except Exception:
+            pass
+        popup.wait_for_timeout(1000)
+    popup.wait_for_timeout(2500)
+    return True
 
 
-def _localads_page(context) -> "Page | None":
+def _localads_page(context: BrowserContext) -> Page | None:
     for p in context.pages:
-        if "localads" in (p.url or "").lower():
-            return p
-    return None
+        try:
+            if "localads" in (p.url or "").lower():
+                return p
+        except Exception:
+            continue
+    for p in context.pages:
+        try:
+            if p.get_by_text("确认前往", exact=False).count() > 0:
+                return p
+        except Exception:
+            continue
+    return context.pages[0] if context.pages else None
 
 
-def collect_plan(context, page, date: str, data_dir: str) -> str | None:
-    """采集计划级：本地推 → 数据→标准投放 → 设日期 → 下载。"""
-    log(f"[计划级] 开始 date={date}")
-    lp = _enter_localads(context, page)
-    if not lp:
-        log("[计划级] 进本地推失败")
-        return None
-    # 进数据 → 标准投放
+def _plan_open_std_from_home(context: BrowserContext, lp: Page) -> Page | None:
+    """从巨量本地推首页 → 点「更多数据」链接 → 进入标准投放页。"""
     try:
+        lp.get_by_text("更多数据", exact=False).first.click()
+    except Exception as e:
+        log(f"点「更多数据」失败：{e}，改用 URL 直接跳。")
         lp.goto(LOCALADS_STD_URL, wait_until="domcontentloaded", timeout=60000)
-        lp.wait_for_timeout(5000)
-        dismiss_popups(lp)
-    except Exception as e:
-        log(f"[计划级] 跳转 standard 失败：{e}")
-        return None
-    # 设日期（picker 逻辑：双击同一天）
-    if not _localads_set_date(lp, date):
-        log("[计划级] 日期设置失败")
-        return None
-    # 等数据加载
-    lp.wait_for_timeout(5000)
-    # 点下载（右上角）
-    target = _localads_download(lp, "计划级投放明细", data_dir, date)
-    log(f"[计划级] 完成 -> {target}")
-    return target
+    lp.wait_for_timeout(4000)
+    # 跳转到 /data2/standard 后，定位新 page
+    for p in context.pages:
+        try:
+            if "data2/standard" in (p.url or ""):
+                dismiss_popups(p)
+                p.wait_for_timeout(1500)
+                return p
+        except Exception:
+            continue
+    return lp
 
 
-def _localads_set_date(page, date: str) -> bool:
-    """本地推日期选择：点 input → 双击同一天。"""
-    day = date[8:10]
+def _plan_set_date(page: Page, day: str) -> bool:
+    """点 oc-range-picker 里的日期 input → 点 `day` 两次（中间隔 5 秒）→ 面板自动关闭。
+    localads 的日期在 input.value 里不是 textContent，需要点 input 才能打开 picker。"""
     try:
-        date_input = page.locator("input").filter(has_text=re.compile(r"\d{4}-\d{2}-\d{2}")).first
-        date_input.click(timeout=5000)
-        page.wait_for_timeout(1000)
-    except Exception as e:
-        log(f"[localads 日期] 打开面板失败：{e}")
+        # 点第一个日期 input（开始日期）
+        page.locator(".oc-range-picker input.ovui-input").first.click()
+    except Exception:
+        log("日期 input 点击失败。")
         return False
+    page.wait_for_timeout(2500)
+    # 第一次、第二次点 day（间隔 5 秒）
+    for i in range(2):
+        try:
+            page.locator(".ovui-date__cell-inner").filter(has_text=re.compile(rf"^{day}$")).first.click(timeout=5000)
+        except Exception as e:
+            log(f"第{i+1}次点 day={day} 失败：{e}")
+            return False
+        if i == 0:
+            page.wait_for_timeout(5000)  # 间隔 5 秒
+    page.wait_for_timeout(3000)  # 等面板自动关闭
+    return True
 
+
+def _plan_download(context: BrowserContext, page: Page, dest: str) -> bool:
+    """下滑到「数据明细」区 → 确认『投放明细』tab 激活 → 点 tab 旁的下载小按钮 → 接 download。"""
+    # 下滑
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    page.wait_for_timeout(2000)
+    # 确保『投放明细』tab 激活
     try:
-        btns = page.get_by_role("button").filter(has_text=re.compile(rf"^{day}$"))
-        # 双击当天（注意 nth(1) 避免错位到上周同名）
-        for i in range(2):
-            if btns.count() >= 2:
-                btns.nth(1).click(timeout=5000)
-            else:
-                btns.first.click(timeout=5000)
-            page.wait_for_timeout(5000)
-        # 点空白关面板
-        page.keyboard.press("Escape")
-        page.wait_for_timeout(500)
+        active_tab = page.locator("text=/投放明细/").first
+        # 检查是否已是激活态（蓝色边框 / 高亮），否则点
+        # 简化：直接点一次（已经激活会无副作用）
+        active_tab.click()
+        page.wait_for_timeout(1000)
+    except Exception:
+        pass
+    # tab 旁的下载小按钮：在『投放明细』右边的图标按钮
+    # 旧版的 .download-btn-wrapper 可能是页面顶部；这里的「数据明细」区下载按钮 class 没固定
+    # 用文字定位「下载」文字 + iconpark-icon 同区域
+    dl_btn = None
+    for tag in ("button", "div", "span", "a"):
+        try:
+            cands = page.locator(tag).filter(has_text=re.compile(r"^\s*$"))
+            # 不靠谱，改用下面的方法
+        except Exception:
+            pass
+    # 实际有效：iconpark-icon name=Download 在「数据明细」标题行右边
+    try:
+        dl_btn = page.locator("iconpark-icon[name='Download']").nth(1)  # 第二个：数据明细区的
+    except Exception:
+        pass
+    if dl_btn is None or dl_btn.count() == 0:
+        # 兜底：直接点 tab 行右边的图标按钮（download-btn-wrapper）
+        try:
+            dl_btn = page.locator(".download-btn-wrapper").first
+        except Exception:
+            pass
+    if dl_btn is None or dl_btn.count() == 0:
+        log("找不到计划级下载按钮。")
+        return False
+    try:
+        with page.expect_download(timeout=15000) as info:
+            dl_btn.click()
+        info.value.save_as(dest)
+        log(f"计划级下载落盘：{dest}")
         return True
     except Exception as e:
-        log(f"[localads 日期] 双击 {day} 失败：{e}")
+        log(f"计划级下载失败：{e}")
         return False
 
 
-def _localads_download(page, prefix: str, data_dir: str, date: str) -> str | None:
-    """本地推页面右上角下载按钮，拦截落盘。"""
-    os.makedirs(data_dir, exist_ok=True)
-    out_path = os.path.join(data_dir, f"{prefix}_{date}.xlsx")
+# ===========================================================================
+# 视频分析
+# ===========================================================================
+def _video_open(context: BrowserContext, lp: Page) -> Page | None:
+    """从巨量本地推任意页 → 点左侧「视频分析」 → 进入视频分析页。"""
+    # 先尝试点左侧菜单
     try:
-        with page.expect_download(timeout=60000) as dl_info:
-            page.get_by_text(re.compile("下载|下载表格")).first.click()
-        dl = dl_info.value
-        dl.save_as(out_path)
-        return out_path
+        if lp.locator("text=视频分析").count() > 0:
+            lp.locator("text=视频分析").first.click()
+        else:
+            raise Exception("no link found")
     except Exception as e:
-        log(f"[localads 下载] {prefix} 失败：{e}")
-        return None
-
-
-def collect_video(context, page, date: str, data_dir: str) -> str | None:
-    """采集视频分析：本地推 → 视频分析 → 设日期 → 下载表格。"""
-    log(f"[视频分析] 开始 date={date}")
-    lp = _localads_page(context) or _enter_localads(context, page)
-    if not lp:
-        log("[视频分析] 进本地推失败")
-        return None
-    try:
+        log(f"点「视频分析」失败：{e}，改用 URL 跳。")
+        # 先到 localads 首页，再跳视频分析
+        try:
+            lp.goto("https://localads.chengzijianzhan.cn/lamp/pc/home", wait_until="domcontentloaded", timeout=60000)
+            lp.wait_for_timeout(3000)
+        except Exception:
+            pass
         lp.goto(LOCALADS_VIDEO_URL, wait_until="domcontentloaded", timeout=60000)
-        lp.wait_for_timeout(5000)
-        dismiss_popups(lp)
-    except Exception as e:
-        log(f"[视频分析] 跳转 video 失败：{e}")
-        return None
-    if not _localads_set_date(lp, date):
-        log("[视频分析] 日期设置失败")
-        return None
-    lp.wait_for_timeout(3000)
-    target = _localads_download(lp, "视频分析", data_dir, date)
-    log(f"[视频分析] 完成 -> {target}")
-    return target
+    lp.wait_for_timeout(4000)
+    for p in context.pages:
+        try:
+            if "material_center/analysis/video" in (p.url or ""):
+                dismiss_popups(p)
+                p.wait_for_timeout(1500)
+                return p
+        except Exception:
+            continue
+    return lp
 
 
-def main():
-    args = parse_args()
-    date = args.date or datetime.now().strftime("%Y-%m-%d")
-    data_dir = args.data_dir or os.path.join(PROJECT_ROOT, "data")
-    os.makedirs(data_dir, exist_ok=True)
-
-    pw, browser, page = open_browser(args)
-
+def _video_set_date(page: Page, day: str) -> bool:
+    """视频分析日期选择器。
+    点 mc-analysis-input-inner__wrapper label → 点 mc-analysis-date-item day 两次（间隔 5 秒）→ 面板自动关闭。
+    视频分析 picker 独立类（mc-analysis-* 系列），不同于 leads 和 STD。"""
     try:
-        # 首次登录
-        page.goto(OPERATION_URL, wait_until="domcontentloaded", timeout=60000)
+        # input 本身被 wrapper 遮住，需 force 点 wrapper
+        page.locator('input[placeholder*="开始时间"]').nth(1).click(force=True)
+    except Exception as e:
+        log(f"视频分析日期 wrapper 点击失败：{e}")
+        return False
+    page.wait_for_timeout(2500)
+    for i in range(2):
+        try:
+            page.locator(".mc-analysis-date-item.mc-analysis-date-grid-in").filter(has_text=re.compile(rf"^{day}$")).nth(1).click(timeout=5000)
+        except Exception as e:
+            log(f"第{i+1}次点 day={day} 失败：{e}")
+            return False
+        if i == 0:
+            page.wait_for_timeout(5000)
+    page.wait_for_timeout(3000)
+    return True
+
+
+def _video_download(context: BrowserContext, page: Page, dest: str) -> bool:
+    """下滑到「详细数据」区 → 点右上角「下载表格」按钮（带「下载表格」文字）→ 接 download。"""
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    page.wait_for_timeout(2000)
+    # 视频分析的下载按钮带「下载表格」文字 + download-btn-wrapper
+    try:
+        dl_btn = page.get_by_text(re.compile(r"下载表格|下载")).first
+    except Exception:
+        dl_btn = None
+    if dl_btn is None or dl_btn.count() == 0:
+        try:
+            dl_btn = page.locator(".download-btn-wrapper").first
+        except Exception:
+            pass
+    if dl_btn is None or dl_btn.count() == 0:
+        log("找不到视频分析下载按钮。")
+        return False
+    try:
+        with page.expect_download(timeout=15000) as info:
+            dl_btn.click()
+        info.value.save_as(dest)
+        log(f"视频分析下载落盘：{dest}")
+        return True
+    except Exception as e:
+        log(f"视频分析下载失败：{e}")
+        return False
+
+# ===========================================================================
+# 校验
+# ===========================================================================
+def _validate_xlsx(path: str) -> tuple[bool, str]:
+    """文件存在 + openpyxl 普通模式读得到 + 表头下至少 1 行非空。"""
+    if not os.path.exists(path):
+        return False, "文件不存在"
+    if os.path.getsize(path) < 500:
+        return False, f"文件过小（{os.path.getsize(path)} 字节）"
+    try:
+        import openpyxl  # type: ignore
+    except Exception:
+        return True, "openpyxl 不可用，仅按文件存在判定"
+    try:
+        wb = openpyxl.load_workbook(path, data_only=True)
+    except Exception as e:
+        return False, f"openpyxl 无法打开：{e}"
+    if not wb.sheetnames:
+        return False, "无 sheet"
+    ws = wb.active
+    rows = list(ws.iter_rows(values_only=True))
+    if len(rows) < 2:
+        return False, f"行数 {len(rows)} 太少（< 2）"
+    header = [c for c in rows[0] if c is not None]
+    if not header:
+        return False, "表头为空"
+    has_data = False
+    for r in rows[1:]:
+        if any(c not in (None, "") for c in r):
+            has_data = True
+            break
+    if not has_data:
+        return False, "表头下无数据行"
+    return True, f"OK ({len(rows)-1} 行数据)"
+
+
+# ===========================================================================
+# 归档
+# ===========================================================================
+def _archive_xlsx(src: str, date: str) -> None:
+    dst_dir = os.path.join(ARCHIVE_DIR, date)
+    os.makedirs(dst_dir, exist_ok=True)
+    dst = os.path.join(dst_dir, os.path.basename(src))
+    shutil.copy2(src, dst)
+    log(f"已归档：{dst}")
+
+
+# ===========================================================================
+# 编排器
+# ===========================================================================
+def collect_data(context: BrowserContext, page: Page, date: str) -> dict:
+    """三源采集。返回每个源的 dict：{source: {ok: bool, path: str, note: str}}"""
+    ensure_dirs()
+    day = _day_str(date)
+    log(f"目标日期 {date} → 日 day={day}")
+    results: dict[str, dict] = {}
+
+    # ---- 客资中心 ----
+    log("")
+    log("=" * 60)
+    log(f"客资中心  日期 {date}")
+    log("=" * 60)
+    leads_page = _leads_open(context)
+    if leads_page is None:
+        results["客资中心"] = {"ok": False, "path": "", "note": "打开客资中心失败"}
+    else:
+        if not _leads_set_date(leads_page, day, date):
+            results["客资中心"] = {"ok": False, "path": "", "note": "日期设置失败"}
+        else:
+            dismiss_popups(leads_page)
+            # 诊断：检查 leads 表格当前记录数量
+            try:
+                t = leads_page.evaluate(r"() => { const m = document.body.innerText.match(/全部\s*\((\d+)\)/); return m ? m[1] : 'none'; }")
+                log(f"客资表格当前全部记录数：{t}")
+            except Exception:
+                pass
+            if not _leads_submit_export(leads_page):
+                results["客资中心"] = {"ok": False, "path": "", "note": "提交导出失败"}
+            else:
+                leads_dest = os.path.join(DATA_DIR, f"客资中心_{date}.xlsx")
+                if _leads_wait_and_download(context, leads_dest, date):
+                    ok, note = _validate_xlsx(leads_dest)
+                    results["客资中心"] = {"ok": ok, "path": leads_dest, "note": note}
+                    if ok:
+                        _archive_xlsx(leads_dest, date)
+                else:
+                    results["客资中心"] = {"ok": False, "path": "", "note": "下载失败或超时"}
+
+    # ---- 计划级投放明细 ----
+    log("")
+    log("=" * 60)
+    log(f"计划级投放明细  日期 {date}")
+    log("=" * 60)
+    lp = _enter_localads(context, page)
+    if lp is None:
+        results["计划级投放明细"] = {"ok": False, "path": "", "note": "进入巨量本地推失败"}
+    else:
+        std_page = _plan_open_std_from_home(context, lp)
+        if std_page is None:
+            results["计划级投放明细"] = {"ok": False, "path": "", "note": "打开标准投放失败"}
+        else:
+            if not _plan_set_date(std_page, day):
+                results["计划级投放明细"] = {"ok": False, "path": "", "note": "日期设置失败"}
+            else:
+                plan_dest = os.path.join(DATA_DIR, f"计划级投放明细_{date}.xlsx")
+                if _plan_download(context, std_page, plan_dest):
+                    ok, note = _validate_xlsx(plan_dest)
+                    results["计划级投放明细"] = {"ok": ok, "path": plan_dest, "note": note}
+                    if ok:
+                        _archive_xlsx(plan_dest, date)
+                else:
+                    results["计划级投放明细"] = {"ok": False, "path": "", "note": "下载失败"}
+
+    # ---- 视频分析 ----
+    log("")
+    log("=" * 60)
+    log(f"视频分析  日期 {date}")
+    log("=" * 60)
+    # 从当前 std_page（仍在巨量本地推）出发
+    video_page = _video_open(context, std_page if "std_page" in dir() else lp)
+    if video_page is None:
+        results["视频分析"] = {"ok": False, "path": "", "note": "打开视频分析失败"}
+    else:
+        if not _video_set_date(video_page, day):
+            results["视频分析"] = {"ok": False, "path": "", "note": "日期设置失败"}
+        else:
+            try:
+                all_v = video_page.evaluate("() => Array.from(document.querySelectorAll('.mc-analysis-input')).map(i => i.value)")
+                log(f"视频分析日期设置后的 input values: {all_v}")
+            except Exception:
+                pass
+            video_dest = os.path.join(DATA_DIR, f"视频分析_{date}.xlsx")
+            if _video_download(context, video_page, video_dest):
+                ok, note = _validate_xlsx(video_dest)
+                results["视频分析"] = {"ok": ok, "path": video_dest, "note": note}
+                if ok:
+                    _archive_xlsx(video_dest, date)
+            else:
+                results["视频分析"] = {"ok": False, "path": "", "note": "下载失败"}
+
+    log("")
+    log("=" * 60)
+    log("采集结果")
+    log("=" * 60)
+    for name in ("客资中心", "计划级投放明细", "视频分析"):
+        r = results.get(name, {})
+        ok = r.get("ok", False)
+        log(f"  {name}：{'成功' if ok else '失败或跳过'}  {r.get('note','')}")
+    return results
+
+
+# ===========================================================================
+# 录制模式（保留，90 分钟上限）
+# ===========================================================================
+def record_interactively(context: BrowserContext, page: Page, date: str) -> None:
+    log("")
+    log(f"========== 自动录制模式（目标日期：{date}） ==========")
+    log("你直接在浏览器里操作，不需要等提示。我会在页面一有变化时自动抓图并保存结构。")
+    log("全部操作完成后，把鼠标点回这个黑色命令行窗口，按任意键结束录制。")
+    dump_all_pages(context, "R000_start")
+    stamps: dict = {}
+    for p in context.pages:
+        stamps[p] = _page_stamp(p)
+    seq = 0
+    last_full = time.time()
+    last_shot = time.time()
+    start = time.time()
+    while True:
+        if msvcrt is not None and msvcrt.kbhit():
+            msvcrt.getch()
+            break
+        if time.time() - start > 90 * 60:
+            log("录制已运行 90 分钟，自动结束。")
+            break
+        changed = False
+        for p in list(context.pages):
+            stamp = _page_stamp(p)
+            old = stamps.get(p)
+            if old is None or old != stamp:
+                changed = True
+            stamps[p] = stamp
+        now = time.time()
+        if changed and (now - last_full >= 3.0):
+            seq += 1
+            log(f"检测到页面变化，第 {seq} 次抓取。")
+            dump_all_pages(context, f"R{seq:03d}")
+            last_full = now
+            last_shot = now
+        elif now - last_shot >= 5.0:
+            screenshot_pages(context, f"R{seq:03d}_live")
+            last_shot = now
+        time.sleep(1.2)
+    dump_all_pages(context, "R999_end")
+    log("录制结束。请把 runtime/collect_dom 与 runtime/collect_shots 里 R 开头的快照发回。")
+
+
+# ===========================================================================
+# main
+# ===========================================================================
+def main() -> None:
+    print("[Kirin] OEM 投流日报 v1.0")
+    ap = argparse.ArgumentParser(description="抖音来客三源数据采集（2026-08-24 重写版）")
+    ap.add_argument("--browser", choices=["edge", "chrome"], default="edge",
+                    help="使用本机哪个浏览器打开（默认 edge）")
+    ap.add_argument("--date", default=None, help="报告主体日期 YYYY-MM-DD（前一日数据）")
+    ap.add_argument("--collect", action="store_true", help="登录后继续执行三源采集")
+    ap.add_argument("--record", action="store_true",
+                    help="自动录制：页面有变化就抓图，你操作完按任意键结束")
+    args = ap.parse_args()
+    ensure_dirs()
+    date = args.date or ((datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d"))
+    log(f"使用浏览器：{args.browser}；目标日期：{date}")
+    channel = "msedge" if args.browser == "edge" else "chrome"
+    pw = sync_playwright().start()
+    try:
+        context = pw.chromium.launch_persistent_context(
+            user_data_dir=profile_dir(args.browser),
+            channel=channel,
+            headless=False,
+            viewport=None,
+            accept_downloads=True,
+        )
+    except Exception as e:
+        pw.stop()
+        log(f"启动浏览器失败：{e}")
+        log(f"请确认本机已安装 {args.browser}（默认路径）。")
+        raise SystemExit(1)
+    page = context.pages[0] if context.pages else context.new_page()
+    try:
         if not wait_for_login(page):
-            log("登录失败或超时。")
-            sys.exit(2)
-
-        if args.login:
-            log("仅登录模式，跳过采集。")
-            return
-
-        if not args.collect:
-            log("未指定 --collect，仅做登录。")
-            return
-
-        # 三源采集
-        results = {}
-        try:
-            results["leads"] = collect_leads(page, date, data_dir)
-        except Exception as e:
-            log(f"[客资中心] 异常：{e}")
-        try:
-            results["plan"] = collect_plan(browser, page, date, data_dir)
-        except Exception as e:
-            log(f"[计划级] 异常：{e}")
-        try:
-            results["video"] = collect_video(browser, page, date, data_dir)
-        except Exception as e:
-            log(f"[视频分析] 异常：{e}")
-
-        log(f"[完成] 三源结果：{results}")
-
+            raise SystemExit("登录未完成，退出。")
+        if args.collect:
+            results = collect_data(context, page, date)
+            try:
+                with open(os.path.join(RUNTIME_DIR, "collect_result.json"), "w",
+                          encoding="utf-8") as f:
+                    json.dump(results, f, ensure_ascii=False, indent=2)
+            except Exception:
+                pass
+        elif args.record:
+            record_interactively(context, page, date)
+        else:
+            log("")
+            log("首次运行完成：登录态已保存，页面结构已抓取。")
+            log("下一步：查看 runtime/collect_shots 与 runtime/collect_dom 后补全采集步骤，")
+            log("再用 --collect --date YYYY-MM-DD 运行完整采集。")
     finally:
         try:
-            browser.close()
+            context.close()
         except Exception:
             pass
         try:
