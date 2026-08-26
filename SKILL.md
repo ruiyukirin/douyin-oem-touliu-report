@@ -181,3 +181,41 @@ python scripts\notify.py failure 2026-08-24 "测试失败原因"
 - P0 线索：结合跟进记录确认最高价值线索，给出回访时限。
 - 行动建议 P0/P1/P2 必须带「动作 + 对象 + 参数 + 时限」。
 - 禁止单指标下结论、禁止把量级稀释误报为质量下滑、禁止把周期性波动当异常、禁止只报风险不给动作。
+
+## 周报（基于 history 聚合，不依赖浏览器）
+
+触发时间：每周一 10:00（跟日报同一时间点）  
+入口脚本：scripts\weekly_report.py  
+入口 PS1：scripts\weekly_report.ps1（Windows 任务：OEM投流周报）  
+数据来源：history\metrics_history.json 日级指标库聚合  
+输出路径：报告\OEM投流周报_<start>_to_<end>.docx（如 OEM投流周报_2026-08-19_to_2026-08-25.docx）
+
+### 一键跑周报
+
+```powershell
+python D:\AIxiangmu\codex\touliu\scripts\weekly_report.py --week-end 2026-08-25
+```
+
+`--week-end` 是上周日（YYYY-MM-DD），脚本自动算 [week_end-6, week_end] 7 天区间 + 上周 [week_end-13, week_end-7] 对照区间。
+
+### 章节预览
+
+1. **核心结论**：定性档位（量价齐升/量价齐跌/质量修复/平稳运营/新口径建立期）+ 7 天合计关键数字 + 跟上周日均环比
+2. **本周逐日**：表1（8 列：日期/星期/消耗/点击/点击率/线索留资/转化/有效率）
+3. **本周 vs 上周**：表2（9 行：消耗/展示/点击/线索留资/转化数/客资新增/有效率/转化成本/CPM），退步指标用红字告警
+4. **本周异常**：表3（基于规则：有效率 < 目标 / 转化成本超线 / 量级异动），分 P0/P1/OBSERVE
+5. **下周建议**：P0/P1/P2 量化建议（动作+对象+参数+时限）
+
+### 限制
+
+- **不含素材/线索明细**：history 只存日级指标，需要素材/线索明细请查 archive/<date>/ 当日 docx 报告。
+- **数据完整性要求**：7 天齐全才能跑。缺失某天直接报错（不静默兜底）。
+- **周对比基准固定**：上周 = [week_end-13, week_end-7]，按自然周前推7 天。
+
+### 定时任务
+
+```powershell
+schtasks /create /tn "OEM投流周报" /tr "powershell -ExecutionPolicy Bypass -File D:\AIxiangmu\codex\touliu\scripts\weekly_report.ps1" /sc weekly /d MON /st 10:00
+```
+
+跟现有 OEM投流日报（每天10:00）并存。日志：runtime\weekly.log，锁文件：runtime\weekly.lock。
