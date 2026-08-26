@@ -385,6 +385,96 @@ def detect_anomalies(curr: dict, prev: dict, cfg: dict) -> list:
     return out
 
 
+def compute_workday_weekend(daily):
+    """工作日（周一-周五）vs 周末（周六-周日）的日均对比。"""
+    weekday_map = {"周一": 0, "周二": 1, "周三": 2, "周四": 3, "周五": 4, "周六": 5, "周日": 6}
+    workdays = [d for d in daily if weekday_map.get(d["星期"], -1) < 5]
+    weekends = [d for d in daily if weekday_map.get(d["星期"], -1) >= 5]
+
+    def _avg(rows, key):
+        vals = [r[key] for r in rows if r.get(key) is not None]
+        return sum(vals) / len(vals) if vals else 0
+
+    return {
+        "工作日": {
+            "天数": len(workdays),
+            "消耗_日均": _avg(workdays, "消耗"),
+            "展示_日均": _avg(workdays, "展示"),
+            "点击_日均": _avg(workdays, "点击"),
+            "线索留资_日均": _avg(workdays, "线索留资"),
+            "转化数_日均": _avg(workdays, "转化数"),
+            "有效率_日均": _avg(workdays, "有效率"),
+            "转化成本_日均": _avg(workdays, "消耗") / _avg(workdays, "转化数") if _avg(workdays, "转化数") > 0 else 0,
+        },
+        "周末": {
+            "天数": len(weekends),
+            "消耗_日均": _avg(weekends, "消耗"),
+            "展示_日均": _avg(weekends, "展示"),
+            "点击_日均": _avg(weekends, "点击"),
+            "线索留资_日均": _avg(weekends, "线索留资"),
+            "转化数_日均": _avg(weekends, "转化数"),
+            "有效率_日均": _avg(weekends, "有效率"),
+            "转化成本_日均": _avg(weekends, "消耗") / _avg(weekends, "转化数") if _avg(weekends, "转化数") > 0 else 0,
+        },
+    }
+
+
+def compute_top_bottom(daily):
+    """识别本周最高效/最低效日（综合线索留资、转化成本、有效率）。"""
+    if not daily:
+        return {"best": None, "worst": None}
+
+    def _score(r):
+        leads = r.get("线索留资") or 0
+        cv_cost = r.get("转化成本") or 999
+        eff = r.get("有效率") or 0
+        return leads * 10 + eff * 50 - cv_cost * 0.5
+
+    scored = [(r, _score(r)) for r in daily]
+    scored.sort(key=lambda x: x[1], reverse=True)
+    best = scored[0][0]
+    worst = scored[-1][0] if len(scored) > 1 else None
+    return {"best": best, "worst": worst}
+
+
+def weekly_rhythm(daily):
+    """周内节奏速览文字。"""
+    if not daily:
+        return "本周数据不足，无法分析节奏。"
+
+    cost_series = [(r["日期"], r.get("消耗", 0) or 0, r.get("线索留资", 0) or 0) for r in daily]
+    max_cost = max(cost_series, key=lambda x: x[1])
+    min_cost = min(cost_series, key=lambda x: x[1])
+    max_leads = max(cost_series, key=lambda x: x[2])
+    min_leads = min(cost_series, key=lambda x: x[2])
+
+    def _md(d):
+        return d[5:7] + "/" + d[8:10]
+
+    n = len(daily)
+    if n >= 5:
+        early = daily[:n // 2]
+        late = daily[n // 2:]
+        early_leads = sum(r.get("线索留资", 0) or 0 for r in early) / len(early)
+        late_leads = sum(r.get("线索留资", 0) or 0 for r in late) / len(late)
+        if late_leads > early_leads * 1.15:
+            trend = "「前低后高」"
+        elif late_leads < early_leads * 0.85:
+            trend = "「前高后低」"
+        else:
+            trend = "「整体平稳」"
+    else:
+        trend = "「数据不足」"
+
+    return (
+        f"【周内节奏】{trend}。消耗峰值 {_md(max_cost[0])}（¥{max_cost[1]:.0f}）、"
+        f"低谷 {_md(min_cost[0])}（¥{min_cost[1]:.0f}）；"
+        f"线索峰值 {_md(max_leads[0])}（{int(max_leads[2])} 条）、"
+        f"低谷 {_md(min_leads[0])}（{int(min_leads[2])} 条）。"
+        f"建议下周参照峰值日的人群定向 / 素材组合；低谷日检查是否限流或预算紧张。"
+    )
+
+
 # --------------------------------------------------------------------------- #
 # 文档生成
 # --------------------------------------------------------------------------- #
@@ -409,6 +499,8 @@ def money(v, digits=2):
 
 
 def build_weekly_docx(curr: dict, prev: dict, anomalies: list,
+                    workday_weekend: dict,
+                    top_bottom: dict,
                     start: str, end: str, prev_start: str, prev_end: str,
                     out_path: str, cfg: dict) -> None:
     doc = Document()
@@ -455,9 +547,92 @@ def build_weekly_docx(curr: dict, prev: dict, anomalies: list,
     set_run(run, size=10)
     doc.add_paragraph()
 
-    # ---- 表1：本周 7 天逐日 ----
-    add_para(doc, "一、本周逐日（按日期升序）", size=14, bold=True, color=BLUE, space_after=4)
-    add_para(doc, f"表1-本周 {len(curr['逐日'])} 天逐日指标（来源：history 日级快照）",
+    # ---- 周内节奏速览 ----
+    add_para(doc, "一、本周节奏速览", size=14, bold=True, color=BLUE, space_after=4)
+    add_para(doc, weekly_rhythm(curr["逐日"]), size=11, space_after=6)
+
+    # ---- 工作日 vs 周末 ----
+    add_para(doc, "二、工作日 vs 周末（日均对比）", size=14, bold=True, color=BLUE, space_after=4)
+    wd = workday_weekend["工作日"]
+    we = workday_weekend["周末"]
+    add_para(doc, f"表1-本周工作日 {wd['天数']} 天 vs 周末 {we['天数']} 天的日均指标",
+             size=10, bold=True, color=INK, space_after=2)
+    headers_we = ["指标", f"工作日日均({wd['天数']}天)", f"周末日均({we['天数']}天)", "变化", "判定"]
+    we_rows = [
+        ("消耗", wd["消耗_日均"], we["消耗_日均"], "money"),
+        ("展示", wd["展示_日均"], we["展示_日均"], "int"),
+        ("线索留资", wd["线索留资_日均"], we["线索留资_日均"], "int"),
+        ("转化数", wd["转化数_日均"], we["转化数_日均"], "int"),
+        ("有效率", wd["有效率_日均"], we["有效率_日均"], "pct"),
+        ("转化成本", wd["转化成本_日均"], we["转化成本_日均"], "money"),
+    ]
+    t_we = add_table(doc, 1 + len(we_rows), len(headers_we))
+    fill_header(t_we.rows[0], headers_we)
+    for ri, (label, cur_v, prev_v, mode) in enumerate(we_rows, start=1):
+        row = t_we.rows[ri]
+        cells = row.cells
+        bg = ZEBRA if ri % 2 == 1 else None
+        fill_data_cell(cells[0], label, fill=bg, align=WD_ALIGN_PARAGRAPH.LEFT)
+        if mode == "pct":
+            fill_data_cell(cells[1], as_pct(cur_v, 1), fill=bg)
+            fill_data_cell(cells[2], as_pct(prev_v, 1), fill=bg)
+        elif mode == "money":
+            fill_data_cell(cells[1], money(cur_v, 2), fill=bg)
+            fill_data_cell(cells[2], money(prev_v, 2), fill=bg)
+        else:
+            fill_data_cell(cells[1], as_int_or_num(cur_v), fill=bg)
+            fill_data_cell(cells[2], as_int_or_num(prev_v), fill=bg)
+        _, pct, word = fmt_change(cur_v, prev_v)
+        is_worse = (
+            (label in ("消耗", "转化成本") and cur_v > prev_v) or
+            (label in ("线索留资", "转化数", "有效率") and cur_v < prev_v)
+        )
+        if is_worse:
+            fill_data_cell(cells[3], pct, fill=ALERT, color=RED, bold=True)
+            fill_data_cell(cells[4], word, fill=ALERT, color=RED, bold=True)
+        else:
+            fill_data_cell(cells[3], pct, fill=bg)
+            fill_data_cell(cells[4], word, fill=bg)
+    add_para(doc, "", size=4, space_after=4)
+
+    # ---- TOP & 谷底日 ----
+    add_para(doc, "三、本周 TOP 日 & 谷底日（综合评分）", size=14, bold=True, color=BLUE, space_after=4)
+    best = top_bottom["best"]
+    worst = top_bottom["worst"]
+    if best and worst and best["日期"] != worst["日期"]:
+        add_para(doc, "表2-本周综合评分最高 / 最低日（线索 + 有效率 - 转化成本）",
+                 size=10, bold=True, color=INK, space_after=2)
+        headers_tb = ["排名", "日期", "星期", "消耗", "线索留资", "转化数", "转化成本", "有效率"]
+        t_tb = add_table(doc, 3, len(headers_tb))
+        fill_header(t_tb.rows[0], headers_tb)
+        for ri, (label, row_data) in enumerate([("本周最佳", best), ("本周谷底", worst)], start=1):
+            row = t_tb.rows[ri]
+            cells = row.cells
+            bg = LIGHT_BLUE if ri == 1 else ALERT
+            fill_data_cell(cells[0], label, fill=bg, bold=True, color=BLUE if ri == 1 else RED)
+            md = row_data["日期"][5:7] + "/" + row_data["日期"][8:10]
+            fill_data_cell(cells[1], md, fill=bg)
+            fill_data_cell(cells[2], row_data["星期"], fill=bg)
+            fill_data_cell(cells[3], money(row_data["消耗"], 0), fill=bg)
+            fill_data_cell(cells[4], as_int_or_num(row_data["线索留资"]), fill=bg)
+            fill_data_cell(cells[5], as_int_or_num(row_data["转化数"]), fill=bg)
+            fill_data_cell(cells[6], money(row_data["转化成本"], 2), fill=bg)
+            fill_data_cell(cells[7], as_pct(row_data["有效率"], 1), fill=bg)
+        note_text = (
+            f"本周最佳日 {best['日期'][5:7]}/{best['日期'][8:10]}（{best['星期']}）：消耗 ¥{best['消耗']:.0f}、"
+            f"线索 {int(best['线索留资'])} 条、转化 {int(best['转化数'])} 个、转化成本 ¥{best['转化成本']:.2f}、有效率 {best['有效率']*100:.1f}%；"
+            f"谷底日 {worst['日期'][5:7]}/{worst['日期'][8:10]}（{worst['星期']}）：消耗 ¥{worst['消耗']:.0f}、"
+            f"线索 {int(worst['线索留资'])} 条、转化 {int(worst['转化数'])} 个、转化成本 ¥{worst['转化成本']:.2f}、有效率 {worst['有效率']*100:.1f}%。"
+            "下周建议复用最佳日的人群定向 + 素材组合，排查谷底日的限流 / 预算 / 素材暂停原因。"
+        )
+        add_para(doc, note_text, size=10, space_after=8)
+    else:
+        add_para(doc, "• 本周数据点不足或无显著差异，跳过 TOP / 谷底识别。", size=10, space_after=2)
+        add_para(doc, "", size=4, space_after=4)
+
+    # ---- 表3：本周 7 天逐日 ----
+    add_para(doc, "四、本周逐日（按日期升序）", size=14, bold=True, color=BLUE, space_after=4)
+    add_para(doc, f"表3-本周 {len(curr['逐日'])} 天逐日指标（来源：history 日级快照）",
              size=10, bold=True, color=INK, space_after=2)
     headers1 = ["日期", "星期", "消耗", "点击", "点击率", "线索留资", "转化", "有效率"]
     t1 = add_table(doc, 1 + len(curr["逐日"]), len(headers1))
@@ -478,9 +653,9 @@ def build_weekly_docx(curr: dict, prev: dict, anomalies: list,
 
     add_para(doc, "", size=4, space_after=4)
 
-    # ---- 表2：周对比 ----
-    add_para(doc, "二、本周 vs 上周（周对比）", size=14, bold=True, color=BLUE, space_after=4)
-    add_para(doc, "表2-关键指标日均对比（日均 = 周合计 / 7）",
+    # ---- 表5：周对比 ----
+    add_para(doc, "五、本周 vs 上周（周对比）", size=14, bold=True, color=BLUE, space_after=4)
+    add_para(doc, "表5-关键指标日均对比（日均 = 周合计 / 7）",
              size=10, bold=True, color=INK, space_after=2)
     headers2 = ["指标", "本周日均", "上周日均", "变化", "趋势判定"]
     cmp_rows = [
@@ -521,13 +696,13 @@ def build_weekly_docx(curr: dict, prev: dict, anomalies: list,
             fill_data_cell(cells[4], word, fill=bg)
     add_para(doc, "", size=4, space_after=4)
 
-    # ---- 表3：本周异常 ----
-    add_para(doc, "三、本周异常（基于规则）", size=14, bold=True, color=BLUE, space_after=4)
+    # ---- 表4：本周异常 ----
+    add_para(doc, "六、本周异常（基于规则）", size=14, bold=True, color=BLUE, space_after=4)
     if not anomalies:
         add_para(doc, "• 本周未检测到显著风险点，可继续保持当前节奏。",
                  size=10, color=INK, space_after=2)
     else:
-        add_para(doc, f"表3-本周异常汇总（共 {len(anomalies)} 条）",
+        add_para(doc, f"表4-本周异常汇总（共 {len(anomalies)} 条）",
                  size=10, bold=True, color=INK, space_after=2)
         headers3 = ["级别", "类型", "诊断"]
         t3 = add_table(doc, 1 + len(anomalies), len(headers3))
@@ -543,7 +718,7 @@ def build_weekly_docx(curr: dict, prev: dict, anomalies: list,
     add_para(doc, "", size=4, space_after=4)
 
     # ---- 行动建议 ----
-    add_para(doc, "四、下周建议", size=14, bold=True, color=BLUE, space_after=4)
+    add_para(doc, "七、下周建议", size=14, bold=True, color=BLUE, space_after=4)
     actions = []
     if anomalies:
         for an in anomalies:
@@ -609,13 +784,15 @@ def main() -> None:
     curr = compute_week(history, dates)
     prev = compute_week(history, prev_dates)
     anomalies = detect_anomalies(curr, prev, cfg)
+    workday_weekend = compute_workday_weekend(curr["逐日"])
+    top_bottom = compute_top_bottom(curr["逐日"])
 
     out_path = args.out or os.path.join(
         PROJECT_ROOT, "报告",
         f"OEM投流周报_{start}_to_{end}.docx",
     )
 
-    build_weekly_docx(curr, prev, anomalies, start, end, prev_start, prev_end, out_path, cfg)
+    build_weekly_docx(curr, prev, anomalies, workday_weekend, top_bottom, start, end, prev_start, prev_end, out_path, cfg)
     print(f"[weekly_report] 完成 -> {out_path}")
     print(f"  本周：{start} ~ {end}（{len(dates)} 天）  合计消耗 {curr['合计']['消耗']:.2f} 元 / 线索 {curr['合计']['线索留资']:.0f} 条 / 转化 {curr['合计']['转化数']:.0f} 个")
     print(f"  上周：{prev_start} ~ {prev_end}（对照）")
