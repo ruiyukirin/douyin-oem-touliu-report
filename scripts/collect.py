@@ -611,9 +611,14 @@ def _plan_open_std_from_home(context: BrowserContext, lp: Page) -> Page | None:
     return lp
 
 
-def _plan_set_date(page: Page, day: str) -> bool:
-    """点 oc-range-picker 里的日期 input → 点 `day` 两次（中间隔 5 秒）→ 面板自动关闭。
-    localads 的日期在 input.value 里不是 textContent，需要点 input 才能打开 picker。"""
+def _plan_set_date(page: Page, day: str, date: str = "") -> bool:
+    """点 oc-range-picker 里的日期 input → 点 `date` 对应的当月单元格两次（间隔 5 秒）→ 面板自动关闭。
+
+    关键修复（2026-08-27）：巨量本地推 ovui-date 是单月框日历，查看 8 月时第一行会
+    bleed-through 显示上月末（7/26-7/31、8/1）。原代码仅按纯数字文本匹配 + .first，
+    会把 8/26 误点到 7/26（仅 26-31 号会翻车）。
+    改用 title="YYYY-MM-DD" 精确锁定当月 + 当日单元格，并加 input.value 校验。
+    """
     try:
         # 点第一个日期 input（开始日期）
         page.locator(".oc-range-picker input.ovui-input").first.click()
@@ -621,16 +626,30 @@ def _plan_set_date(page: Page, day: str) -> bool:
         log("日期 input 点击失败。")
         return False
     page.wait_for_timeout(2500)
-    # 第一次、第二次点 day（间隔 5 秒）
+    # 按 title 精确锁定；date 为 YYYY-MM-DD；兼容旧调用（未传 date 时退回纯文本）
+    if date and len(date) == 10:
+        cell_sel = f'.ovui-date__cell[title="{date}"]'
+    else:
+        cell_sel = '.ovui-date__cell-inner'
     for i in range(2):
         try:
-            page.locator(".ovui-date__cell-inner").filter(has_text=re.compile(rf"^{day}$")).first.click(timeout=5000)
+            page.locator(cell_sel).first.click(timeout=5000)
         except Exception as e:
-            log(f"第{i+1}次点 day={day} 失败：{e}")
+            log(f"第{i+1}次点 {date or day} 失败：{e}")
             return False
         if i == 0:
             page.wait_for_timeout(5000)  # 间隔 5 秒
     page.wait_for_timeout(3000)  # 等面板自动关闭
+    # 校验：两个 input.value 都应为 date（~ 是 DOM 中间的分隔元素，不在 input.value 里）
+    if date:
+        try:
+            all_v = page.evaluate("() => Array.from(document.querySelectorAll('.oc-range-picker input.ovui-input')).map(i => i.value)")
+            log(f"计划级日期设置后的 input values: {all_v}")
+            if all_v != [date, date]:
+                log(f"计划级日期校验失败：期望 [{date}, {date}]，实际 {all_v}")
+                return False
+        except Exception as e:
+            log(f"计划级日期校验异常：{e}")
     return True
 
 
@@ -866,7 +885,7 @@ def collect_data(context: BrowserContext, page: Page, date: str) -> dict:
         if std_page is None:
             results["计划级投放明细"] = {"ok": False, "path": "", "note": "打开标准投放失败"}
         else:
-            if not _plan_set_date(std_page, day):
+            if not _plan_set_date(std_page, day, date):
                 results["计划级投放明细"] = {"ok": False, "path": "", "note": "日期设置失败"}
             else:
                 plan_dest = os.path.join(DATA_DIR, f"计划级投放明细_{date}.xlsx")

@@ -260,8 +260,13 @@ def load_video(path):
     return materials
 
 
-def load_leads(path):
-    """客资中心。返回线索列表（保持时间倒序原样）。"""
+def load_leads(path, target_date=None):
+    """客资中心。返回线索列表（保持时间倒序原样）。
+
+    关键修复（2026-08-27）：客资导出偶尔会跨 30 天（导出弹窗默认近 30 天，覆盖了
+    picker 设置的精确日期）。这里按 target_date（YYYY-MM-DD）二次过滤
+    线索创建时间，避免把 7/27-8/24 这种杂数据算进 8/26 的"客资新增"。
+    """
     wb = openpyxl.load_workbook(path, data_only=True)
     ws = wb.active
     rows = list(ws.iter_rows(values_only=True))
@@ -269,12 +274,15 @@ def load_leads(path):
     col = header_col(header)
     leads = []
     for r in iter_data_rows(rows):
+        time_val = str(get_cell(r, col, "线索创建时间", "")).strip()
+        if target_date and not time_val.startswith(target_date):
+            continue
         leads.append({
             "姓名": get_cell(r, col, "姓名", ""),
             "手机号": get_cell(r, col, "手机号", ""),
             "归属地": get_cell(r, col, "手机号归属地", ""),
             "城市": get_cell(r, col, "所在城市", "") or get_cell(r, col, "手机号归属地", ""),
-            "时间": get_cell(r, col, "线索创建时间", ""),
+            "时间": time_val,
             "阶段": get_cell(r, col, "线索阶段", ""),
             "智能意向": get_cell(r, col, "智能意向", ""),
             "互动场景": get_cell(r, col, "互动场景", ""),
@@ -555,7 +563,7 @@ def main():
 
     total, plans = load_plan(plan_path)
     materials = load_video(video_path)
-    leads = load_leads(leads_path)
+    leads = load_leads(leads_path, date)
 
     summary = build_summary(total, materials, leads)
     summary["日期"] = date
