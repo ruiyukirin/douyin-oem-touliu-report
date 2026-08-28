@@ -16,7 +16,7 @@
 
 核心修复：
   - Playwright 启动时设 accept_downloads=True，下载会被路由到
-    C:\\Users\\yuqil\\AppData\\Local\\Temp\\playwright-artifacts-<sid>\\<uuid>，
+    %TEMP%\\playwright-artifacts-<sid>\\<uuid>，
     文件没有扩展名，必须 page.expect_download() 接住后 download.save_as() 强制搬到
     data/<source>_<date>.xlsx。
   - 不用构建哈希 class（已多次构建变化），全部按文字定位。
@@ -100,6 +100,13 @@ CLOSE_SELECTORS = (
     ".life-core-modal-close",
     ".by-dialog-close",
     ".by-modal-close",
+    ".leads-modal-close",
+)
+# 已知的遮罩弹窗容器：若命中且点不到关闭按钮，点容器外的遮罩关闭
+MODAL_BLOCKERS = (
+    ".leads-modal-body",
+    ".leads-modal-wrap",
+    ".life-core-modal",
 )
 
 
@@ -237,6 +244,25 @@ def dismiss_popups(page, limit: int = 6) -> int:
                         break
                 except Exception:
                     continue
+        if not hit:
+            # 兜底：若有已知遮罩弹窗容器仍可见，点其外左上角遮罩关闭
+            try:
+                modal_visible = False
+                for msel in MODAL_BLOCKERS:
+                    try:
+                        m = page.locator(msel).first
+                        if m.count() and m.is_visible():
+                            modal_visible = True
+                            break
+                    except Exception:
+                        continue
+                if modal_visible:
+                    page.mouse.click(8, 8)
+                    page.wait_for_timeout(600)
+                    closed += 1
+                    hit = True
+            except Exception:
+                pass
         if not hit:
             break
     if closed:
@@ -390,81 +416,133 @@ def _leads_set_date(page: Page, day: str, date: str) -> bool:
     return True
 
 
+def _real_click(page, locator, desc: str, timeout: int = 5000) -> bool:
+    """真实鼠标点击：滚动到元素 → hover → 按下 → 抬起。
+    2026-08-28：某些按钮（如「我已知晓」）用 force 点击不会触发页面的
+    React 路由切换，必须用真实鼠标事件。"""
+    try:
+        el = locator.first
+        el.scroll_into_view_if_needed(timeout=2000)
+        box = el.bounding_box()
+        if box is None:
+            # 兜底：用 locator.click 但不 force
+            el.click(timeout=timeout)
+            return True
+        x = box["x"] + box["width"] / 2
+        y = box["y"] + box["height"] / 2
+        page.mouse.move(x, y)
+        page.wait_for_timeout(150)
+        page.mouse.down()
+        page.wait_for_timeout(80)
+        page.mouse.up()
+        page.wait_for_timeout(300)
+        log(f"真实点击: {desc}")
+        return True
+    except Exception as e:
+        log(f"真实点击失败({desc}): {e}，尝试原生 click")
+        try:
+            locator.first.click(timeout=timeout)
+            return True
+        except Exception:
+            return False
+
+
 def _leads_submit_export(page: Page) -> bool:
     """点「导出」下拉里的「立即导出」→ 风险提示 → 我已知晓。
     不等待导出任务完成；返回 True 表示提交已发出。
-    采用 Playwright 原生点击 + force 处理 popover 遮盖。"""
-    # 0. 仪表面可能被 picker popover 遮住，先点凶外关闭
+    2026-08-28：全部改用真实鼠标点击（force 点击不触发页面切换）。"""
+    # 0. 仪表盘可能被 picker popover 遮住，先点外边关闭
     page.mouse.click(10, 10)
     page.wait_for_timeout(500)
     # 1. 点「导出」按钮打开下拉
-    try:
-        # 优先找 leads-btn 类（实际导出按钮）
-        export_btn = page.locator("button.leads-btn:has-text('导出')").first
-        if export_btn.count() == 0:
-            # 兑底：任何包含「导出」文本的可点元素
-            export_btn = page.get_by_text("导出", exact=True).first
-        export_btn.click(force=True, timeout=5000)
-    except Exception as e:
-        log(f"点「导出」失败：{e}")
+    export_btn = page.locator("button.leads-btn:has-text('导出')").first
+    if export_btn.count() == 0:
+        export_btn = page.get_by_text("导出", exact=True).first
+    if not _real_click(page, export_btn, "导出按钮"):
+        log("点「导出」失败")
         return False
     page.wait_for_timeout(1500)
-    # 2. 下拉里点「立即导出」 -- 用 force 突破 popover 遮盖
-    try:
-        imm = page.get_by_text("立即导出", exact=True).first
-        imm.click(force=True, timeout=5000)
-    except Exception as e:
-        log(f"点「立即导出」失败：{e}")
+    # 2. 下拉里点「立即导出」
+    imm = page.get_by_text("立即导出", exact=True).first
+    if not _real_click(page, imm, "立即导出"):
+        log("点「立即导出」失败")
         return False
     page.wait_for_timeout(2500)
     # 3. 点「我已知晓」
-    try:
-        ack = page.get_by_text("我已知晓", exact=True).first
-        ack.click(force=True, timeout=5000)
-    except Exception as e:
-        # 可能不同文案，尝试「已知晓」/「确定」
-        clicked = False
+    clicked = False
+    ack = page.get_by_text("我已知晓", exact=True).first
+    if ack.count():
+        clicked = _real_click(page, ack, "我已知晓")
+    if not clicked:
         for txt in ("已知晓", "确定", "我知道了"):
             try:
-                page.get_by_text(txt, exact=True).first.click(force=True, timeout=2000)
-                clicked = True
-                break
+                el = page.get_by_text(txt, exact=True).first
+                if el.count():
+                    if _real_click(page, el, txt):
+                        clicked = True
+                        break
             except Exception:
                 continue
-        if not clicked:
-            log(f"点「我已知晓」失败：{e}")
-            return False
-    page.wait_for_timeout(2000)
+    if not clicked:
+        log("点「我已知晓」失败")
+        return False
+    # 4. 等页面切换为导出记录页（主人实测：约 2 秒）
+    page.wait_for_timeout(3000)
     log("客资导出已提交。")
     return True
 
 
 def _leads_wait_and_download(context: BrowserContext, dest: str, date: str, timeout: int = 180) -> bool:
     """在导出记录页等顶部最新一行生成 → 点「下载」→ 接管 download。
-    导出记录行显示的是「提交时间」（今天 8/24），不是「数据日期」。
-    所以只能找最新一行点下载。"""
-    p = _leads_open_export_records(context)
+    2026-08-28 重写（主人提供真实 URL 后）：
+      1) 提交导出后，直接导航到导出记录页 URL（LEADS_EXPORT_URL，主人实测地址）；
+      2) 等约 15 秒让导出任务生成（主人实测：约 15 秒出下载按钮）；
+      3) 精确匹配「下载」按钮（exact=True 避免匹配"下载手机端"），取第一个可见 = 最新一行。"""
+    p = context.pages[0] if context.pages else None
     if p is None:
         return False
-    log("等徾导出任务生成（最多 180s）...")
+    export_url = URLS.get("leads_export", "")
+    if export_url:
+        log(f"导航到导出记录页: {export_url[:80]}...")
+        try:
+            p.goto(export_url, wait_until="domcontentloaded", timeout=60000)
+            p.wait_for_timeout(3000)
+        except Exception as e:
+            log(f"导航导出记录页失败: {e}")
+    log(f"等待导出任务生成（最多 {timeout}s）...")
+    # 先等 15 秒让导出任务生成（主人实测：约 15 秒出下载按钮）
+    p.wait_for_timeout(15000)
     deadline = time.monotonic() + timeout
+    last_body = ""
     while time.monotonic() < deadline:
         try:
-            # 顶部首个「下载」（最新一行）。scope 到 .byted-table-body 避免顶部菜单中的「下载手机端」干扰
-            first_dl = p.locator(".byted-table-body").get_by_text("下载", exact=False).first
-            if first_dl.count() and first_dl.is_visible():
-                # 检查它是否在含「生成成功」或已完成状态的行里
-                row_text = first_dl.evaluate("""el => {
-                    // 表使用 byted-table，行是 .byted-table-row div
-                    let r = el.closest('.byted-table-row') || el.closest('tr') || el.closest('[class*="row"]') || el.parentElement;
-                    return r ? r.textContent : '';
-                }""")
-                if row_text and ("生成成功" in row_text or "已完成" in row_text or len(row_text) < 200):
-                    with p.expect_download(timeout=10000) as info:
-                        first_dl.click()
-                    info.value.save_as(dest)
-                    log(f"客资下载落盘：{dest}")
-                    return True
+            # 诊断：每 20 秒抓一次页面可见文本，看页面到底长什么样
+            try:
+                body_text = p.locator("body").inner_text(timeout=3000)
+                if body_text != last_body:
+                    last_body = body_text
+                    dl_hits = [ln.strip() for ln in body_text.splitlines() if "下载" in ln or "导出" in ln or "成功" in ln or "生成" in ln]
+                    log(f"[诊断] 页面含关键文字: {dl_hits[:8]}")
+            except Exception:
+                pass
+            # 精确匹配「下载」（exact=True，不会误配"下载手机端"）
+            first_dl = None
+            try:
+                cand = p.get_by_text("下载", exact=True).first
+                if cand.count() and cand.is_visible():
+                    # 排除顶部「下载手机端」（exact=True 时理论不会命中，双保险）
+                    if "下载手机端" in (cand.inner_text() or ""):
+                        pass
+                    else:
+                        first_dl = cand
+            except Exception:
+                pass
+            if first_dl is not None:
+                with p.expect_download(timeout=15000) as info:
+                    first_dl.click(force=True, timeout=5000)
+                info.value.save_as(dest)
+                log(f"客资下载落盘：{dest}")
+                return True
         except Exception:
             pass
         p.wait_for_timeout(3000)
@@ -473,12 +551,35 @@ def _leads_wait_and_download(context: BrowserContext, dest: str, date: str, time
 
 
 def _leads_open_export_records(context: BrowserContext) -> Page | None:
+    """进入客资导出记录页：客资列表 → 点「导出」→ 点「导出记录」。
+    2026-08-28 修复：不再依赖 leads_export URL（config 未提供），改为在客资页点按钮进入。"""
     p = context.pages[0] if context.pages else None
     if p is None:
         return None
-    p.goto(LEADS_EXPORT_URL, wait_until="domcontentloaded", timeout=60000)
-    p.wait_for_timeout(3000)
-    dismiss_popups(p)
+    try:
+        p.goto(URLS.get("leads", ""), wait_until="domcontentloaded", timeout=60000)
+        p.wait_for_timeout(3000)
+        dismiss_popups(p)
+        # 点「导出」按钮（客资中心表格右上角）
+        export_btn = None
+        try:
+            export_btn = p.locator("button.leads-btn:has-text('导出')").first
+            if export_btn.count() == 0:
+                export_btn = p.get_by_text("导出", exact=True).first
+        except Exception:
+            export_btn = p.get_by_text("导出", exact=True).first
+        if export_btn is not None and export_btn.count():
+            export_btn.click(force=True, timeout=5000)
+            p.wait_for_timeout(1500)
+        # 点下拉里的「导出记录」
+        rec = p.get_by_text("导出记录", exact=True).first
+        if rec.count():
+            rec.click(force=True, timeout=5000)
+            p.wait_for_timeout(3000)
+        dismiss_popups(p)
+    except Exception as e:
+        log(f"进入导出记录失败：{e}，退回原页面。")
+        pass
     return p
 
 
@@ -527,7 +628,7 @@ def _select_account_and_confirm(page: Page) -> bool:
     log("已定位账户选择弹窗。")
     picked = False
     try:
-        cands = popup.get_by_role("button").filter(has_text="COMPANY_NAME")
+        cands = popup.get_by_role("button").filter(has_text=COMPANY_NAME)
         n = cands.count()
         log(f"账户按钮候选数：{n}")
         if n >= 2:
@@ -593,8 +694,17 @@ def _localads_page(context: BrowserContext) -> Page | None:
 
 def _plan_open_std_from_home(context: BrowserContext, lp: Page) -> Page | None:
     """从巨量本地推首页 → 点「更多数据」链接 → 进入标准投放页。"""
+    # 先移除可能遮挡点击的 popup-shell / 弹窗浮层（2026-08-28 修复）
     try:
-        lp.get_by_text("更多数据", exact=False).first.click()
+        lp.evaluate("""() => {
+            const els = document.querySelectorAll('popup-shell, .marsol-popup-shell, [class*="popup-shell"]');
+            els.forEach(e => e.remove());
+        }""")
+        lp.wait_for_timeout(500)
+    except Exception:
+        pass
+    try:
+        lp.get_by_text("更多数据", exact=False).first.click(timeout=8000)
     except Exception as e:
         log(f"点「更多数据」失败：{e}，改用 URL 直接跳。")
         lp.goto(LOCALADS_STD_URL, wait_until="domcontentloaded", timeout=60000)

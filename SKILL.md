@@ -37,6 +37,7 @@ python scripts\run.py --date 2026-08-23
 - 主口径：在 `config.json` 的 `report_subtitle` 中描述
 - 数据周期：报告主体日 = 前一日数据，对比前两天
 - 配置：`config.json`（URL、目录、阈值）；历史指标库：`history/metrics_history.json`
+- 导出记录页 URL：`config.json` 的 `urls.leads_export`（格式 `https://life.douyin.com/p/fulfillsettle/export_records/<TYPE_ID>?groupid=...&life_biz_view_id=...`，从浏览器导出记录页地址栏复制）
 
 ## 数据源与唯一登录入口
 

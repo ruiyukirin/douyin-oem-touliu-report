@@ -476,7 +476,7 @@ def main():
             add_para(doc, f"• 结构信号：主投版消耗占 {top1['消耗占比']*100:.1f}%、仅 {int(top1['转化数'])} 转化（成本 {money(top1['转化成本'])}），烧钱多、转化少，预算与效率错配。", size=10, space_after=2)
         else:
             add_para(doc, f"• 结构信号：主投版消耗占 {top1['消耗占比']*100:.1f}%、转化 {int(top1['转化数'])} 个，结构相对均衡。", size=10, space_after=2)
-    add_para(doc, "• 素材结构：全部为月饼代工主题，建议补充特香包/非月饼素材对冲集中度风险。", size=10, space_after=8)
+    add_para(doc, "• 素材结构：全部为月饼代工主题，建议补充非月饼素材对冲集中度风险。", size=10, space_after=8)
 
     # 五、客资明细
     add_para(doc, f"五、客资明细（{date[5:7]}/{date[8:10]} 新增 {s['客资新增']} 条，按时间倒序）", size=14, bold=True, color=BLUE, space_after=4)
@@ -507,7 +507,7 @@ def main():
     add_para(doc, "P1（24-48h）", size=11, bold=True, color=INK, space_after=2)
     add_para(doc, "• 定向收紧：保留否定词并新增「零售/个人自用」排除，目标有效率 70%+（时限：48h）。", size=10, space_after=2)
     add_para(doc, "P2（本周内）", size=11, bold=True, color=INK, space_after=2)
-    add_para(doc, "• 素材结构：建议补充特香包/非月饼素材对冲，预算配比维持 70% 月饼 + 30% 特香包。", size=10, space_after=2)
+    add_para(doc, "• 素材结构：建议补充非月饼素材对冲，预算配比维持 70% 月饼 + 30% 其他。", size=10, space_after=2)
 
     # 页脚
     add_para(doc, "─" * 40, size=10, color=LGRAY, space_after=2)
