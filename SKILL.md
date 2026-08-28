@@ -92,7 +92,7 @@ python scripts\build_report.py --analysis out\analysis.json --out report\OEM投�
 
 ## 定时任务与邮件通知
 
-### 定时任务（每天 10:00 自动跑前一天）
+### 定时任务（每天 13:00 自动跑前一天）
 
 入口：`scripts\daily_report.ps1`（由 `scripts\run_daily_hidden.vbs` 隐藏窗口静默启动，不弹黑窗口）
 
@@ -106,17 +106,53 @@ wscript.exe <repo>\scripts\run_daily_hidden.vbs   # 静默版（无黑窗口）
 
 # 重新创建任务（如需）
 $Action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "<repo>\scripts\run_daily_hidden.vbs"
-$Trigger = New-ScheduledTaskTrigger -Daily -At "10:00"
+$Trigger = New-ScheduledTaskTrigger -Daily -At "13:00"
 $Principal = New-ScheduledTaskPrincipal -UserId "$env:USERNAME" -LogonType S4U -RunLevel Highest
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 Register-ScheduledTask -TaskName "OEM投流日报" -Action $Action -Trigger $Trigger -Principal $Principal -Settings $Settings -Force
 ```
 
 - 任务名：`\OEM投流日报`
-- 触发器：每天 10:00
+- 触发器：每天 13:00
 - 静默：任务用 wscript.exe 隐藏窗口启动，不弹黑窗口；日志照常写 runtime\daily.log
 - 锁文件 `runtime/pipeline.lock` 120 分钟内认为「上一轮还没跑完」，跳过本次并邮件告知
 - 完整日志：`runtime\daily.log`
+
+### 用 Codex 自动化调度（可选，替代 Windows 计划任务）
+
+想让日报/周报出现在 Codex 侧边栏的「已安排」里、直接在 UI 改时间/暂停，可以用 Codex 自动化（automation）替代上面的 Windows 计划任务。**两种调度方式二选一，避免每天跑两次。**
+
+方式一：一键注册（推荐）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1                 # 默认取 config.json 的 schedule.daily_time（缺省 13:00）
+powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1 -Weekly                     # 周报，默认每周一 config weekly_time（缺省 10:00）
+powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1 -Time "08:00" -Name "我的日报"   # 自定义时间/名称
+powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1 -DryRun         # 只预览不创建
+```
+
+脚本会在 `~\.codex\automations\` 下创建自动化，打开 Codex 后出现在「已安排」，之后可在 UI 直接改时间、暂停或删除。
+
+方式二：在 Codex UI 手动创建
+
+1. 侧边栏「已安排」→ 新建自动化；
+2. 触发时间：日报选「每天」+ 时间（或填 `RRULE:FREQ=DAILY;BYHOUR=13;BYMINUTE=0`）；周报选「每周」+ 星期（如周一）+ 时间（或填 `RRULE:FREQ=WEEKLY;BYDAY=MON;BYHOUR=10;BYMINUTE=0`）；
+3. 提示词填（日报）：
+
+````
+运行投流日报任务（douyin-oem-touliu-report 技能）：执行 PowerShell 命令 `powershell -ExecutionPolicy Bypass -File <repo>\scripts\daily_report.ps1`。它会自动采集昨天（前一天）的抖音三源数据（客资中心/计划级投放明细/视频分析）、分析并生成 docx 日报到 <repo>\报告，同时发送成功/失败通知邮件。执行完成后简要汇报：是否成功、报告文件路径、核心指标摘要（消耗/转化/留资）；若失败，给出错误摘要与建议。若采集环节需要登录或验证码，明确提示需要人工介入并停在等待，不要反复重试。
+````
+
+周报提示词：
+
+````
+运行投流周报任务（douyin-oem-touliu-report 技能）：执行 PowerShell 命令 `powershell -ExecutionPolicy Bypass -File <repo>\scripts\weekly_report.ps1`。脚本会自动计算上周日（本周一运行时，上周日 = 今天 - 1），基于 history/metrics_history.json 与 archive/ 数据生成周报 docx 到 <repo>\报告，并发送成功/失败通知邮件。执行完成后简要汇报：是否成功、周报文件路径、本周核心结论摘要；若失败，给出错误摘要与建议。
+````
+
+切换注意：
+
+- Codex 自动化每次运行 = 一个 Codex 会话（消耗 token、需要 Codex 应用在运行）；Windows 计划任务免费、不依赖应用。
+- 从计划任务切到 Codex 自动化：先删除旧的 Windows 计划任务（`schtasks /delete /tn "OEM投流日报" /f`、`schtasks /delete /tn "OEM投流周报" /f`），避免重复执行。
 
 ### 邮件通知（成功 / 失败 / 跳过）
 
@@ -186,7 +222,7 @@ python scripts\notify.py failure 2026-08-24 "测试失败原因"
 
 ## 周报（基于 history + archive 业务分析，不依赖浏览器）
 
-触发时间：每周一 10:00（跟日报同一时间点）  
+触发时间：每周一 10:00（独立于日报时间，可在 config.json 的 weekly_time 单独调整）  
 入口脚本：scripts\weekly_report.py  
 入口 PS1：scripts\weekly_report.ps1（Windows 任务：OEM投流周报）  
 数据来源：history\metrics_history.json（日级指标）+ archive\<date>\ 三类 xlsx（客资中心/视频分析/计划级）  
@@ -227,4 +263,4 @@ python D:\AIxiangmu\codex\touliu\scripts\weekly_report.py --week-end 2026-08-25
 schtasks /create /tn "OEM投流周报" /tr "wscript.exe <repo>\scripts\run_weekly_hidden.vbs" /sc weekly /d MON /st 10:00
 ```
 
-跟现有 OEM投流日报（每天10:00）并存。日志：runtime\weekly.log，锁文件：runtime\weekly.lock。同样用 wscript 静默启动，不弹黑窗口。
+跟现有 OEM投流日报（每天13:00）并存。日志：runtime\weekly.log，锁文件：runtime\weekly.lock。同样用 wscript 静默启动，不弹黑窗口。

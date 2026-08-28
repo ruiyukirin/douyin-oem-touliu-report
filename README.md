@@ -9,7 +9,7 @@
 
 一个面向**抖音来客 / 巨量本地推**的 OEM 投流日报自动化项目。
 
-每天上午 10:00 自动跑前一天的数据，输出：
+每天 13:00 自动跑前一天的数据（时间可在 config.json 调整），输出：
 
 - 📊 **3 份数据 xlsx**（客资中心、计划级投放明细、视频分析）
 - 📄 **1 份日报 docx**（含 6 个表格：核心结论、8 天指标对比、环节流转、意向维度、素材标题、线索跟进）
@@ -23,7 +23,7 @@
 |------|------|
 | 🤖 一键全自动化 | `run.py` 一条命令跑完采集+分析+报告 |
 | 📧 邮件通知 | QQ/163/Outlook SMTP，成功失败均推送 |
-| ⏰ 定时任务 | Windows Task Scheduler，每天 10:00 自动跑 |
+| ⏰ 定时任务 | Windows Task Scheduler 每天自动跑（默认 13:00），也可用 Codex 自动化（「已安排」）调度 |
 | 🔒 登录态复用 | Playwright + Edge 持久化 profile，登录一次复用 |
 | 📐 反推回架构 | 单一登录入口（抖音来客），三源全部从同一个入口跳转 |
 | 🧠 智能异常 | 单日波动→观察，连续 2 日→P1，连续 3 日+→P0 |
@@ -100,13 +100,15 @@ python scripts\run.py --date 2026-08-24
 
 ```powershell
 $Action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-ExecutionPolicy Bypass -File <repo>\scripts\daily_report.ps1"
-$Trigger = New-ScheduledTaskTrigger -Daily -At "10:00"
+$Trigger = New-ScheduledTaskTrigger -Daily -At "13:00"
 $Principal = New-ScheduledTaskPrincipal -UserId "$env:USERNAME" -LogonType S4U -RunLevel Highest
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 Register-ScheduledTask -TaskName "OEM投流日报" -Action $Action -Trigger $Trigger -Principal $Principal -Settings $Settings -Force
 ```
 
-之后每天 10:00 自动跑，邮件通知结果。
+之后每天 13:00 自动跑，邮件通知结果。
+
+> 💡 **两种调度方式二选一**：① Windows 计划任务（本方案，零 token、不依赖 Codex）；② Codex 自动化（侧边栏「已安排」，每次运行消耗 token，可一键注册 `scripts\install_codex_automation.ps1`）。详见 [SKILL.md](SKILL.md)「用 Codex 自动化调度」一节。
 
 ## 📂 项目结构
 
@@ -119,6 +121,7 @@ Register-ScheduledTask -TaskName "OEM投流日报" -Action $Action -Trigger $Tri
 │   ├── run.py                # 一条命令全流程编排
 │   ├── notify.py             # 邮件通知模块
 │   ├── daily_report.ps1      # 定时任务入口
+│   ├── install_codex_automation.ps1 # 一键注册 Codex 自动化（可选）
 │   └── _inspect.py           # 调试工具
 ├── config/
 │   ├── config.example.json   # 配置模板（脱敏）
