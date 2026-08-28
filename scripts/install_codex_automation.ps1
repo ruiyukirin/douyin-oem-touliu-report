@@ -9,12 +9,12 @@
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1              # 日报，默认取 config.json 的 daily_time（缺省 13:00）
 #   powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1 -Time "08:00" -Name "我的日报"
-#   powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1 -Weekly      # 周报，默认取 weekly_time（缺省 10:00）+ weekly_day（缺省 MON）
+#   powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1 -Weekly      # 周报，默认取 weekly_time（缺省 13:00）+ weekly_day（缺省 MON）
 #   powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1 -Weekly -Time "09:00" -Day "FRI"
 #   powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1 -DryRun      # 只预览不创建
 #
 # 参数：
-#   -Time   运行时间（HH:mm）；日报默认取 config.json 的 schedule.daily_time（缺省 13:00），周报默认取 schedule.weekly_time（缺省 10:00）
+#   -Time   运行时间（HH:mm）；日报默认取 config.json 的 schedule.daily_time（缺省 13:00），周报默认取 schedule.weekly_time（缺省 13:00）
 #   -Day    仅周报：运行星期（MON/TUE/WED/THU/FRI/SAT/SUN），默认取 schedule.weekly_day（缺省 MON）
 #   -Name   自动化名称，默认 "OEM投流日报" / "OEM投流周报"
 #   -Model  Codex 模型，默认 deepseek-v4-flash（可在 UI 里改）
@@ -47,7 +47,7 @@ if (Test-Path $cfgPath) {
 $day = ""
 if ($Weekly) {
     if (-not $Name) { $Name = "OEM投流周报" }
-    if (-not $Time) { $Time = if ($sched -and $sched.weekly_time) { [string]$sched.weekly_time } else { "10:00" } }
+    if (-not $Time) { $Time = if ($sched -and $sched.weekly_time) { [string]$sched.weekly_time } else { "13:00" } }
     if (-not $Day)  { $Day  = if ($sched -and $sched.weekly_day) { [string]$sched.weekly_day } else { "MON" } }
     $day = $Day.ToUpper()
     if ($day -notmatch '^(MON|TUE|WED|THU|FRI|SAT|SUN)$') {

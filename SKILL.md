@@ -126,7 +126,7 @@ Register-ScheduledTask -TaskName "OEM投流日报" -Action $Action -Trigger $Tri
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1                 # 默认取 config.json 的 schedule.daily_time（缺省 13:00）
-powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1 -Weekly                     # 周报，默认每周一 config weekly_time（缺省 10:00）
+powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1 -Weekly                     # 周报，默认每周一 config weekly_time（缺省 13:00）
 powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1 -Time "08:00" -Name "我的日报"   # 自定义时间/名称
 powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation.ps1 -DryRun         # 只预览不创建
 ```
@@ -136,7 +136,7 @@ powershell -ExecutionPolicy Bypass -File <repo>\scripts\install_codex_automation
 方式二：在 Codex UI 手动创建
 
 1. 侧边栏「已安排」→ 新建自动化；
-2. 触发时间：日报选「每天」+ 时间（或填 `RRULE:FREQ=DAILY;BYHOUR=13;BYMINUTE=0`）；周报选「每周」+ 星期（如周一）+ 时间（或填 `RRULE:FREQ=WEEKLY;BYDAY=MON;BYHOUR=10;BYMINUTE=0`）；
+2. 触发时间：日报选「每天」+ 时间（或填 `RRULE:FREQ=DAILY;BYHOUR=13;BYMINUTE=0`）；周报选「每周」+ 星期（如周一）+ 时间（或填 `RRULE:FREQ=WEEKLY;BYDAY=MON;BYHOUR=13;BYMINUTE=0`）；
 3. 提示词填（日报）：
 
 ````
@@ -222,7 +222,7 @@ python scripts\notify.py failure 2026-08-24 "测试失败原因"
 
 ## 周报（基于 history + archive 业务分析，不依赖浏览器）
 
-触发时间：每周一 10:00（独立于日报时间，可在 config.json 的 weekly_time 单独调整）  
+触发时间：每周一 13:00（独立于日报时间，可在 config.json 的 weekly_time 单独调整）  
 入口脚本：scripts\weekly_report.py  
 入口 PS1：scripts\weekly_report.ps1（Windows 任务：OEM投流周报）  
 数据来源：history\metrics_history.json（日级指标）+ archive\<date>\ 三类 xlsx（客资中心/视频分析/计划级）  
@@ -260,7 +260,7 @@ python D:\AIxiangmu\codex\touliu\scripts\weekly_report.py --week-end 2026-08-25
 ### 定时任务
 
 ```powershell
-schtasks /create /tn "OEM投流周报" /tr "wscript.exe <repo>\scripts\run_weekly_hidden.vbs" /sc weekly /d MON /st 10:00
+schtasks /create /tn "OEM投流周报" /tr "wscript.exe <repo>\scripts\run_weekly_hidden.vbs" /sc weekly /d MON /st 13:00
 ```
 
 跟现有 OEM投流日报（每天13:00）并存。日志：runtime\weekly.log，锁文件：runtime\weekly.lock。同样用 wscript 静默启动，不弹黑窗口。
