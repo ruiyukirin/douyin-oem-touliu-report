@@ -94,7 +94,7 @@ python scripts\build_report.py --analysis out\analysis.json --out report\OEM投�
 
 ### 定时任务（每天 10:00 自动跑前一天）
 
-入口：`scripts\daily_report.ps1`
+入口：`scripts\daily_report.ps1`（由 `scripts\run_daily_hidden.vbs` 隐藏窗口静默启动，不弹黑窗口）
 
 ```powershell
 # 查看任务
@@ -102,9 +102,10 @@ schtasks /query /tn "OEM投流日报" /v /fo list
 
 # 手动触发（立即模拟一次定时任务）
 powershell -ExecutionPolicy Bypass -File <repo>\scripts\daily_report.ps1
+wscript.exe <repo>\scripts\run_daily_hidden.vbs   # 静默版（无黑窗口）
 
 # 重新创建任务（如需）
-$Action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-ExecutionPolicy Bypass -File <repo>\scripts\daily_report.ps1"
+$Action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "<repo>\scripts\run_daily_hidden.vbs"
 $Trigger = New-ScheduledTaskTrigger -Daily -At "10:00"
 $Principal = New-ScheduledTaskPrincipal -UserId "$env:USERNAME" -LogonType S4U -RunLevel Highest
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
@@ -113,6 +114,7 @@ Register-ScheduledTask -TaskName "OEM投流日报" -Action $Action -Trigger $Tri
 
 - 任务名：`\OEM投流日报`
 - 触发器：每天 10:00
+- 静默：任务用 wscript.exe 隐藏窗口启动，不弹黑窗口；日志照常写 runtime\daily.log
 - 锁文件 `runtime/pipeline.lock` 120 分钟内认为「上一轮还没跑完」，跳过本次并邮件告知
 - 完整日志：`runtime\daily.log`
 
@@ -222,7 +224,7 @@ python D:\AIxiangmu\codex\touliu\scripts\weekly_report.py --week-end 2026-08-25
 ### 定时任务
 
 ```powershell
-schtasks /create /tn "OEM投流周报" /tr "powershell -ExecutionPolicy Bypass -File D:\AIxiangmu\codex\touliu\scripts\weekly_report.ps1" /sc weekly /d MON /st 10:00
+schtasks /create /tn "OEM投流周报" /tr "wscript.exe <repo>\scripts\run_weekly_hidden.vbs" /sc weekly /d MON /st 10:00
 ```
 
-跟现有 OEM投流日报（每天10:00）并存。日志：runtime\weekly.log，锁文件：runtime\weekly.lock。
+跟现有 OEM投流日报（每天10:00）并存。日志：runtime\weekly.log，锁文件：runtime\weekly.lock。同样用 wscript 静默启动，不弹黑窗口。
