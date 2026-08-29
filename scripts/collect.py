@@ -54,7 +54,7 @@ if VENDOR_DIR not in sys.path:
 
 from playwright.sync_api import sync_playwright, Browser, BrowserContext, Page, Download
 
-DATA_DIR = os.path.join(PROJECT_ROOT, "data")
+
 RUNTIME_DIR = os.path.join(PROJECT_ROOT, "runtime")
 SHOT_DIR = os.path.join(RUNTIME_DIR, "collect_shots")
 DOM_DIR = os.path.join(RUNTIME_DIR, "collect_dom")
@@ -80,6 +80,7 @@ def _load_runtime_config():
 _RUNTIME_CFG = _load_runtime_config()
 COMPANY_NAME = _RUNTIME_CFG.get("company", "<YOUR_COMPANY_NAME>")
 URLS = _RUNTIME_CFG.get("urls", {})
+DATA_DIR = _RUNTIME_CFG.get("data_dir") or os.path.join(PROJECT_ROOT, "data")
 
 OPERATION_URL = URLS.get("operation", "")
 LEADS_EXPORT_URL = URLS.get("leads_export") or URLS.get("leads", "")
