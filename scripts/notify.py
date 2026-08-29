@@ -155,6 +155,29 @@ def _resolve_paths_from_config(date: str):
     return data_files, report_file
 
 
+
+
+def _read_stdin_nonblocking(timeout: float = 0.5) -> str:
+    """带超时读取 stdin，避免计划任务环境下 stdin 永不 EOF 导致永久阻塞。"""
+    import threading
+    if sys.stdin is None:
+        return ""
+    box: dict = {}
+
+    def _reader():
+        try:
+            box["data"] = sys.stdin.read()
+        except Exception:
+            box["data"] = ""
+
+    t = threading.Thread(target=_reader, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        return ""
+    return box.get("data", "")
+
+
 def main() -> None:
     print("[Kirin] OEM 投流日报 v1.0")
     if len(sys.argv) < 3:
@@ -163,7 +186,7 @@ def main() -> None:
     mode = sys.argv[1]
     date = sys.argv[2]
     summary = sys.argv[3] if len(sys.argv) > 3 else ""
-    stdin_data = sys.stdin.read()
+    stdin_data = _read_stdin_nonblocking()
 
     try:
         if mode == "success":

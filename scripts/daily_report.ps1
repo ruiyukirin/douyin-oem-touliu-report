@@ -1,10 +1,11 @@
 ﻿# OEM 投流日报定时任务 - 每天 10:00 跑前一天的报告
+# Author: Kirin (github.com/ruiyukirin)
 # 由 Windows Task Scheduler 调度。手动调用：
-#   powershell -ExecutionPolicy Bypass -File D:\AIxiangmu\codex\touliu\scripts\daily_report.ps1
+#   powershell -ExecutionPolicy Bypass -File <repo>\scripts\daily_report.ps1
 $ErrorActionPreference = "Stop"
 
-$root = "D:\AIxiangmu\codex\touliu"
-$py  = "C:\Users\yuqil\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe"
+$root = Split-Path -Parent $PSScriptRoot   # 自动定位 <repo>（本文件位于 <repo>\scripts\）
+$py  = "python"   # 如使用虚拟环境，请改为 venv 的 python 路径
 $log = Join-Path $root "runtime\daily.log"
 $lock = Join-Path $root "runtime\pipeline.lock"
 $dataDir = Join-Path $root "数据"
@@ -39,7 +40,7 @@ $exitCode = $LASTEXITCODE
 if ($exitCode -eq 0) {
     # 成功：直接给 Python 传日期，让 Python 自己拼路径
     Add-Content -Path $log -Value "  通知：发送成功邮件"
-    & $py (Join-Path $root "scripts\notify.py") success $yesterday
+    "" | & $py (Join-Path $root "scripts\notify.py") success $yesterday
 
 } else {
     # 失败：附上日志末尾 30 行，发送失败邮件
